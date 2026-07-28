@@ -216,3 +216,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+#.env
+.env
+
+# Confidential files
+my_procedures/
+procedure_index/
+
