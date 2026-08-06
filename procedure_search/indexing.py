@@ -2,6 +2,7 @@ import glob
 import json
 import os
 import re
+from datetime import datetime
 import faiss
 import numpy as np
 from rank_bm25 import BM25Okapi
@@ -51,13 +52,11 @@ def build_chunk_index(sheets, model):
                 "source_file": sheet.get("source_file"),
             })
 
-    # Batch encoding pour plus d'efficacité
     texts = [c["text"] for c in indexed_chunks]
 
     if texts:
         embeddings = model.encode(texts, batch_size=32)
     else:
-        # Si aucun texte n'est extrait, créer une matrice vide avec la bonne dimension (ex: 384)
         embedding_dim = model.get_sentence_embedding_dimension()
         embeddings = np.empty((0, embedding_dim))
 
@@ -94,29 +93,91 @@ def load_index(index_dir):
     return [], [], None
 
 
+# ---------------------------------------------------------
+# NOUTIL : AJOUT D'UNE MODIFICATION CIBLÉE (NOTE / PATCH)
+# ---------------------------------------------------------
+def add_targeted_note(note_title, note_text, pdf_folder, model, index_dir):
+    """
+    Crée une note de modification ciblée, la sauvegarde dans les procédures
+    et l'injecte instantanément dans l'index FAISS/BM25 sans tout ré-indexer.
+    """
+    existing_sheets, existing_chunks, existing_embeddings = load_index(index_dir)
+
+    # 1. Sauvegarde du fichier texte sur le disque
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    clean_title = re.sub(r"[^\w\s-]", "", note_title).strip().replace(" ", "_")
+    filename = f"NOTE_{timestamp}_{clean_title}.txt"
+    file_path = os.path.join(pdf_folder, filename)
+
+    formatted_content = f"NOTE DE MISE À JOUR : {note_title}\nDATE : {datetime.now().strftime('%d/%m/%Y')}\n\nCONSIGNE / MODIFICATION :\n{note_text}"
+    os.makedirs(pdf_folder, exist_ok=True)
+    with open(file_path, "w", encoding="utf-8") as f:
+        f.write(formatted_content)
+
+    # 2. Création de la Sheet et du Chunk pour cette note
+    new_sheet = {
+        "title": f"Note: {note_title}",
+        "full_text": formatted_content,
+        "source_file": filename,
+        "chunks": [{"text": formatted_content, "pages": [1]}]
+    }
+
+    sheet_index = len(existing_sheets)
+    new_chunk = {
+        "text": formatted_content,
+        "pages": [1],
+        "sheet_index": sheet_index,
+        "sheet_title": f"Note: {note_title}",
+        "source_file": filename
+    }
+
+    # 3. Calcul de l'embedding pour cette note uniquement
+    new_embedding = model.encode([formatted_content], convert_to_numpy=True)
+
+    # 4. Fusion avec l'index existant
+    total_sheets = existing_sheets + [new_sheet]
+    total_chunks = existing_chunks + [new_chunk]
+
+    if existing_embeddings is not None and len(existing_embeddings) > 0:
+        total_embeddings = np.vstack([existing_embeddings, new_embedding])
+    else:
+        total_embeddings = new_embedding
+
+    save_index(total_sheets, total_chunks, total_embeddings, index_dir)
+    return filename, total_sheets, total_chunks, total_embeddings
+
+
 def update_index(pdf_folder, model, index_dir):
-    existing_sheets, existing_chunks, existing_embeddings = load_index(
-        index_dir
-    )
+    """Réindexation globale (fichiers PDF et notes TXT)."""
+    existing_sheets, existing_chunks, existing_embeddings = load_index(index_dir)
     already_indexed_files = {s.get("source_file") for s in existing_sheets}
 
+    # Inclus les PDF et les notes TXT
     pdf_paths = glob.glob(os.path.join(pdf_folder, "*.pdf"))
+    txt_paths = glob.glob(os.path.join(pdf_folder, "*.txt"))
+    all_paths = pdf_paths + txt_paths
+
     new_files = [
-        p
-        for p in pdf_paths
-        if os.path.basename(p) not in already_indexed_files
+        p for p in all_paths if os.path.basename(p) not in already_indexed_files
     ]
 
     if not new_files:
-        print("Index déjà à jour. Aucun nouveau PDF détecté.")
         return existing_sheets, existing_chunks, existing_embeddings
 
-    print(f"{len(new_files)} nouveau(x) fichier(s) à traiter :")
     new_sheets = []
     for path in new_files:
         file_name = os.path.basename(path)
-        print(f"  - {file_name} (OCR en cours...)")
-        sheets = process_pdf(path)
+        if path.endswith(".pdf"):
+            sheets = process_pdf(path)
+        else:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            sheets = [{
+                "title": f"Note: {file_name}",
+                "full_text": content,
+                "chunks": [{"text": content, "pages": [1]}]
+            }]
+            
         for s in sheets:
             s["source_file"] = file_name
         new_sheets.extend(sheets)
@@ -128,7 +189,6 @@ def update_index(pdf_folder, model, index_dir):
     for c in new_indexed_chunks:
         c["sheet_index"] += offset
 
-    # --- SÉCURITÉ CONCATÉNATION (Fix crash NumPy) ---
     if len(new_embeddings) > 0:
         if existing_embeddings is not None and len(existing_embeddings) > 0:
             total_indexed_chunks = existing_chunks + new_indexed_chunks
@@ -137,10 +197,6 @@ def update_index(pdf_folder, model, index_dir):
             total_indexed_chunks = new_indexed_chunks
             total_embeddings = new_embeddings
     else:
-        print(
-            "⚠️ Aucun texte valide n'a été extrait des nouveaux fichiers"
-            " PDF."
-        )
         total_indexed_chunks = existing_chunks
         total_embeddings = existing_embeddings
 
@@ -152,9 +208,7 @@ def update_index(pdf_folder, model, index_dir):
 # MOTEURS DE RECHERCHE HYBRIDE & RE-RANKING
 # ---------------------------------------------------------
 
-
 def search_faiss(question, indexed_chunks, embeddings, model, top_n=8):
-    """Recherche vectorielle avec FAISS (Augmentée à top_n=8 pour mieux capturer les acronymes)."""
     if len(embeddings) == 0:
         return []
 
@@ -178,12 +232,9 @@ def search_faiss(question, indexed_chunks, embeddings, model, top_n=8):
 
 
 def search_bm25(question, indexed_chunks, top_n=8):
-    """Recherche par mots-clés exacts avec BM25 (nettoyage renforcé de la ponctuation)."""
     if not indexed_chunks:
         return []
 
-    # Nettoie la ponctuation (points-virgules, deux-points, etc.) pour ne garder que les mots bruts
-    # Exemple : "AM :" ou "AM ;" devient juste "AM"
     tokenized_corpus = [
         re.sub(r"[^\w\s]", " ", chunk["text"]).split()
         for chunk in indexed_chunks
@@ -205,20 +256,14 @@ def search_bm25(question, indexed_chunks, top_n=8):
 def search_hybrid_rerank(
     question, indexed_chunks, embeddings, model, top_k=4
 ):
-    """1. Récupère Top FAISS & BM25
-
-    2. Fusionne & Rerank via CrossEncoder
-    """
     if len(indexed_chunks) == 0 or embeddings is None or len(embeddings) == 0:
         return []
 
-    # Augmentation légère pour ne pas rater les acronymes
     faiss_candidates = search_faiss(
         question, indexed_chunks, embeddings, model, top_n=8
     )
     bm25_candidates = search_bm25(question, indexed_chunks, top_n=8)
 
-    # Fusion des candidats uniques
     candidate_indices = list(
         set(
             [idx for idx, _ in faiss_candidates]
@@ -231,7 +276,6 @@ def search_hybrid_rerank(
 
     candidate_chunks = [indexed_chunks[idx] for idx in candidate_indices]
 
-    # Re-ranking avec le Cross-Encoder
     pairs = [[question, chunk["text"]] for chunk in candidate_chunks]
     rerank_scores = reranker_model.predict(pairs)
 

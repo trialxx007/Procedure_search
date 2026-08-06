@@ -1,0 +1,43 @@
+# ==========================================
+# 🔑 SÉCURITÉ & CLÉS API (TRÈS IMPORTANT)
+# ==========================================
+.env
+.env.*
+!.env.example
+secrets.toml
+
+# ==========================================
+# 🐍 PYTHON & ENVIRONNEMENTS VIRTUELS
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# ==========================================
+# 📂 DONNÉES DE L'APPLICATION (RAG / INDEX)
+# ==========================================
+# Empêche de pusher les embeddings et l'index générés localement
+index/
+*.npy
+*.json
+
+# ⚠️ Décommente la ligne suivante si tes PDF sont confidentiels et ne doivent pas être sur Git :
+# my_procedures/
+
+# ==========================================
+# 💻 EDITEURS & SYSTÈME (OS)
+# ==========================================
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+*.log

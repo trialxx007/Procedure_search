@@ -1,0 +1,11 @@
+streamlit
+sentence-transformers
+scikit-learn
+numpy
+pdf2image
+pytesseract
+groq
+python-dotenv
+faiss-cpu
+rank-bm25
+opencv-python-headless

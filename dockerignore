@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.git/
+.gitignore
+.venv/
+venv/
+*.env
+.streamlit/secrets.toml
+index_data/
+mes_procedures/
+my_procedures/
+*.log

@@ -104,7 +104,7 @@ The project's architecture is modular and separated by responsibility:
 To regenerate the standalone `Assistant Procedures.exe` executable after a code change:
 
 ```powershell
-python -m PyInstaller --noconsole --onefile --name "Assistant Procedures" --icon="logo-filename.ico" --add-data "assets;assets" --exclude-module tkinter --exclude-module unittest .\launcher.py
+python -m PyInstaller --noconsole --onefile --name "Assistant Procedures" --icon="logodef.ico" --exclude-module tkinter --exclude-module unittest .\launcher.py
 ```
 
 ---

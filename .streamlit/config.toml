@@ -1,6 +1,9 @@
 [theme]
-# Choisir la base : "light" ou "dark"
 base = "dark"
+primaryColor = "#2563eb"
+backgroundColor = "#0f172a"
+secondaryBackgroundColor = "#1e293b"
+textColor = "#f8fafc"
 
 # Couleur principale (boutons, éléments actifs)
 primaryColor = "#0056b3"
