@@ -1,105 +1,146 @@
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+import time
+import random
 from config import GROQ_API_KEY
 from groq import Groq
 
 client = Groq(api_key=GROQ_API_KEY)
 executor = ThreadPoolExecutor(max_workers=30)
 
+GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-70b-versatile",
+    "llama-3.3-70b-specdec",
+    "mixtral-8x7b-32768",
+]
+
+
+def _detect_question_type(question: str) -> str:
+    """Détecte si définition (A) ou procédure (B)."""
+    q = question.lower()
+    type_a = ["c'est quoi", "que signifie", "définition", "qu'est-ce", "sigle", "veut dire", "abréviation", "quoi", "c quoi"]
+    return "A" if any(k in q for k in type_a) else "B"
+
+
+def _summarize_history(history: list) -> str:
+    """
+    Résume l'historique en 1-2 lignes au lieu d'envoyer tout le texte brut.
+    Ex: "Discussion en cours sur le DTC (Dossier Technique Commercial)."
+    """
+    if not history or len(history) < 2:
+        return ""
+    
+    # Prend le dernier sujet identifié (dernière question + première ligne de réponse)
+    last_q = history[-2].get("content", "") if len(history) >= 2 else ""
+    last_a = history[-1].get("content", "") if len(history) >= 1 else ""
+    
+    # Extrait le premier terme technique majuscule de la réponse (heuristique simple)
+    import re
+    terms = re.findall(r'\b[A-Z]{2,6}\b', last_a[:500])
+    sujet = terms[0] if terms else "le sujet précédent"
+    
+    return f"Sujet en cours : {sujet}. Question liée : {last_q[:80]}"
+
 
 @lru_cache(maxsize=100)
-def _raw_groq_call(question: str, context_text: str, history_str: str = "") -> str:
-    """Appel Groq avec classification automatique (Type A vs Type B) et mémoire conversationnelle."""
+def _raw_groq_call(question: str, context_text: str, history_summary: str = "", q_type: str = "B") -> str:
+    """
+    Appel API optimisé.
+    - Type A : prompt court, pas d'historique lourd, 500 tokens max.
+    - Type B : prompt structuré, historique résumé, 1500 tokens.
+    """
     
-    prompt = f"""Tu es un assistant expert en procédures d'entreprise et en documentation technique.
+    if q_type == "A":
+        max_tokens = 500
+        temp = 0.0
+        # Prompt ultra-court pour les définitions
+        prompt = f"""Tu es un glossaire technique. Réponds en 2 phrases maximum avec la source.
 
-HISTORIQUE DE LA CONVERSATION RÉCENTE :
-{history_str if history_str else "Aucun historique préalable."}
-
-EXTRAITS DE PROCÉDURES DISPONIBLES (seule source autorisée) :
+Contexte :
 {context_text}
 
----
+Question : {question}
+Réponse (2 phrases max + source) :"""
+    else:
+        max_tokens = 1500
+        temp = 0.05
+        # Prompt structuré pour les procédures
+        prompt = f"""Tu es un expert en procédures d'entreprise. Réponds avec étapes chronologiques, acteurs et sources.
 
-### CONSIGNES STRICTES DE CLASSIFICATION (TYPE A vs TYPE B)
+CONTEXTE RÉCENT : {history_summary if history_summary else "Nouvelle conversation."}
 
-Étape 1 — Détermine le type de la question (en tenant compte de l'historique pour résoudre les pronoms comme "il", "le", "cela") :
+EXTRAITS DE PROCÉDURES :
+{context_text}
 
-#### 🔹 TYPE A : "Définition / Sigle / Notion courte"
-*Exemples : "C'est quoi DT ?", "Que signifie DTC ?", "Définition de RI", "Qu'est-ce que le CC ?"*
-*Consigne : Ne génère PAS la procédure complète ni les étapes du flux. Sois synthétique.*
-*Structure obligatoire pour le Type A :*
-1. **📌 [SIGLE OU NOM DU TERME] - Nom complet**
-2. **Définition :** Explication factuelle et concise en 1 ou 2 phrases MAXIMUM basées sur les extraits.
-3. **🔗 En savoir plus :** [Consulter la procédure / le terme complet](?term=EXACT_TERM)
-4. **📄 Source :** *"Nom du fichier.pdf"* (p. X)
+STRUCTURE DE RÉPONSE :
+1. 📌 Aperçu (2 phrases)
+2. ⏱️ Étapes chronologiques (Acteur, Action, Document, Source)
+3. 📄 Sources consultées
 
-#### 🔸 TYPE B : "Explication détaillée / Procédure / Rédaction / Étapes"
-*Exemples : "Explique le DTC", "Montre-moi la procédure complète", "Comment rédiger un DTC ?", "Quels sont les chapitres du CC ?", "Et qui le valide ?"*
-*Consigne : Restitue fidèlement le déroulement chronologique.*
-*Structure obligatoire pour le Type B :*
-1. **📌 Aperçu** : Objectif global en 2 phrases.
-2. **⏱️ Déroulement chronologique (Qui fait quoi, quand & avec quel document)** :
-   - **Étape X : [Titre de l'action]**
-     - 👤 **Acteur** : Poste exact en charge.
-     - ⚙️ **Action** : Description factuelle.
-     - ⏱️ **Quand / Délai** : Moment ou délai imposé.
-     - 📄 **Documents** : Entrée / Sortie.
-     - 🟡 **Condition** : Règle ou blocage éventuel.
-     - *(Source : "Fichier.pdf", p. X)*
-3. **📄 Sources consultées** : Liste des fichiers et pages.
-
----
-
-### RÈGLES DES LIENS ET CONTEXTE
-
-1. **Continuité** : Si l'utilisateur pose une question relative à la précédente (ex: "Et qui le valide ?"), réutilise le sujet identifié dans l'historique (ex: le DTC).
-2. **Liens cliquables** : Chaque rôle, document ou sigle réutilisé doit devenir un lien Markdown : `[Terme](?term=Terme)`.
-
-Question actuelle : {question}
+Question : {question}
 Réponse :"""
 
-    response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0.05,
-        max_tokens=1500,
-        stream=False,
-    )
-    return response.choices[0].message.content.strip()
+    last_error = None
+
+    for model_name in GROQ_MODELS:
+        for attempt in range(3):
+            try:
+                response = client.chat.completions.create(
+                    model=model_name,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=temp,
+                    max_tokens=max_tokens,
+                    stream=False,
+                )
+                return response.choices[0].message.content.strip()
+
+            except Exception as e:
+                last_error = e
+                err = str(e).lower()
+                if "503" in err or "over capacity" in err:
+                    time.sleep((2 ** attempt) + random.uniform(0, 1))
+                    continue
+                elif "429" in err:
+                    time.sleep(5 + random.uniform(0, 3))
+                    continue
+                else:
+                    break
+
+    return f"⚠️ Service indisponible. Réessayez dans 30s. (_{str(last_error)[:80]}_)"
 
 
-def fetch_groq_response(question: str, context_text: str, history_str: str = "") -> str:
-    """Exécute la requête dans un thread dédié."""
-    future = executor.submit(_raw_groq_call, question, context_text, history_str)
+def fetch_groq_response(question: str, context_text: str, history_summary: str = "", q_type: str = "B") -> str:
+    future = executor.submit(_raw_groq_call, question, context_text, history_summary, q_type)
     return future.result()
 
 
 def generate_ai_response_stream(question: str, context_chunks: list, history: list = None):
-    """Générateur de réponse en streaming avec prise en compte du contexte de conversation."""
+    q_type = _detect_question_type(question)
     
-    # Formater les extraits de recherche
+    # Pour Type A : 2 chunks max, texte tronqué à 600 caractères par chunk
+    # Pour Type B : 4 chunks, texte complet
+    n_chunks = 2 if q_type == "A" else 4
+    max_chars = 600 if q_type == "A" else 3000
+    
+    chunks_to_use = context_chunks[:n_chunks]
+    
     context_parts = []
-    for item in context_chunks:
+    for item in chunks_to_use:
         chunk = item.get("chunk", {})
         source = chunk.get("source_file", "Inconnu")
-        pages_list = chunk.get("pages", [])
-        pages_str = ", ".join(str(p) for p in pages_list) if isinstance(pages_list, list) else str(pages_list)
-        
-        context_parts.append(
-            f"--- Document source : '{source}' (Page {pages_str}) ---\n{chunk.get('text', '')}"
-        )
-
+        pages = chunk.get("pages", [])
+        pages_str = ", ".join(str(p) for p in pages) if isinstance(pages, list) else str(pages)
+        text = chunk.get("text", "")[:max_chars]
+        context_parts.append(f"'{source}' p.{pages_str}: {text}")
+    
     context_text = "\n\n".join(context_parts)
-
-    # Formater les 3 derniers échanges de l'historique pour le prompt
-    history_str = ""
-    if history:
-        recent = history[-6:]
-        history_str = "\n".join([f"{msg['role'].upper()}: {msg['content']}" for msg in recent])
-
-    answer_text = fetch_groq_response(question, context_text, history_str)
-
+    
+    # Historique résumé (économique) au lieu du texte brut complet
+    history_summary = _summarize_history(history) if history else ""
+    
+    answer_text = fetch_groq_response(question, context_text, history_summary, q_type)
+    
     words = answer_text.split(" ")
     for i, word in enumerate(words):
         yield word if i == len(words) - 1 else word + " "

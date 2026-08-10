@@ -1,138 +1,254 @@
 # 👨‍💻 DEV.md — Guide du Développeur
 
-Ce document s'adresse aux développeurs et aux administrateurs techniques du projet pour la maintenance, la mise à jour des données et la compilation de l'application.
+> **Projet** : Assistant Procédures  
+> **Auteur** : RANDRIANAIVORAVELONA Toky Tiavina  
+> **Stack** : Python 3.11, Streamlit, Sentence-Transformers, FAISS, Groq API, Docker
 
 ---
 
-## 📁 Structure des fichiers Python (`.py`)
+## 📑 Table des matières
 
-L'architecture du projet est modulaire et séparée par responsabilités :
+1. [Architecture du projet](#1-architecture-du-projet)
+2. [Prérequis](#2-prérequis)
+3. [Configuration](#3-configuration)
+4. [Démarrage rapide (Docker)](#4-démarrage-rapide-docker)
+5. [Mise à jour de l'index](#5-mise-à-jour-de-lindex)
+6. [Recompilation du launcher Windows](#6-recompilation-du-launcher-windows)
+7. [Déploiement réseau](#7-déploiement-réseau)
+8. [Troubleshooting](#8-troubleshooting)
+
+---
+
+## 1. Architecture du projet
 
 ```
-├── config.py       # Configuration globale (chemins, modèles, paramètres)
-├── main.py         # Script d'indexation et de vectorisation des documents
-├── indexing.py     # Moteur de recherche vectorielle et calculs de similarité
-├── ai.py           # Intégration du LLM et streaming de la réponse
-├── app.py          # Interface utilisateur Streamlit et styles CSS
-└── launcher.py     # Script d'entrée pour l'exécution et le packaging PyInstaller
+Reading_procedures_git/
+├── .streamlit/
+│   └── config.toml              # Thème sombre natif Streamlit
+├── procedure_search/
+│   ├── config.py                # Variables globales (chemins, modèles, clés API)
+│   ├── main.py                  # Script d'indexation incrémentale des PDFs
+│   ├── indexing.py              # Moteur FAISS + BM25 + recherche hybride
+│   ├── chunking.py              # Découpage des PDFs en chunks
+│   ├── ocr.py                   # Extraction OCR (Tesseract + pdf2image)
+│   ├── ai.py                    # Prompt RAG + appel API Groq (streaming)
+│   ├── app.py                   # Interface Streamlit (UI + CSS minimal)
+│   ├── assets/
+│   │   └── logodef.png          # Logo affiché dans l'app
+│   └── __pycache__/
+├── my_procedures/               # 📁 PDFs sources (monté en volume Docker)
+├── procedure_index/             # 📁 Index généré (chunks.json, embeddings.npy, sheets.json)
+├── Dockerfile                   # Image Docker (Tesseract + Poppler + Python)
+├── Makefile                     # Commandes build / run / stop / dev
+├── .dockerignore                # Fichiers exclus de l'image
+├── .env                         # Variables d'environnement (clé API, chemins)
+├── requirements.txt             # Dépendances Python
+├── launcher.py                  # Lanceur Windows (PyInstaller)
+└── DEV.md                       # Ce fichier
 ```
 
 ### Détail des modules
 
-- **`config.py`** : Centralise les variables de configuration (ex : `EMBEDDING_MODEL_NAME`, chemins du dossier `index_data/`, paramètres du modèle).
-- **`main.py`** : Script exécuté pour lire les documents sources, extraire le texte, le découper en *chunks* et générer la matrice d'embeddings.
-- **`indexing.py`** : Contient les fonctions de recherche sémantique. Il charge l'index et effectue les calculs de similarité cosinus (via `numpy`) entre la question posée et les *chunks*.
-- **`ai.py`** : Gère la formulation du prompt RAG, la communication avec le modèle de langage (LLM) et la restitution sous forme de flux de texte (*stream*).
-- **`app.py`** : Application Streamlit principale. Gère la mise en page web, les règles CSS personnalisées (mode sombre, suppression des bordures et conteneurs natifs) et l'interaction utilisateur.
-- **`launcher.py`** : Lanceur principal de l'application. Il démarre le serveur Streamlit en arrière-plan et ouvre le navigateur web par défaut. C'est ce fichier qui sert de point d'entrée pour PyInstaller.
+| Fichier | Rôle |
+|---------|------|
+| `config.py` | Centralise la config : `EMBEDDING_MODEL_NAME`, `INDEX_DIR`, `PDF_FOLDER`, `GROQ_API_KEY` via `python-dotenv`. |
+| `main.py` | Indexation incrémentale : lit les PDFs non encore indexés, extrait le texte, génère les embeddings et sauvegarde l'index. |
+| `indexing.py` | Chargement de l'index + recherche hybride (FAISS + BM25 + re-ranking). Exporte `search_chunks()`. |
+| `chunking.py` | Découpage des PDFs en chunks sémantiques avec métadonnées (source, pages). |
+| `ocr.py` | Extraction de texte depuis les PDFs scannés via `pdf2image` + `pytesseract`. |
+| `ai.py` | Construction du prompt RAG détaillé (matrice de responsabilité, sources, traçabilité) et appel à l'API Groq en streaming. |
+| `app.py` | Application Streamlit : landing page (User / Direction), chat, panneau admin (upload + réindexation), thème sombre. |
+| `launcher.py` | Lanceur Windows : modifie le fichier `hosts` pour créer un nom de domaine local et ouvre le navigateur en mode app. |
 
 ---
 
-## 🛠️ Recompilation du Launcher
+## 2. Prérequis
 
-Pour régénérer l'exécutable autonome `Assistant Procedures.exe` après une modification :
+### Environnement de développement
+
+- **Docker Desktop** + WSL2 (Windows) ou Docker natif (Linux)
+- **Git** (pour versionner)
+- **Make** (optionnel, sinon utiliser les commandes `docker` directement)
+
+### Clés et accès
+
+- Clé API **Groq** valide (`GROQ_API_KEY` dans le `.env`)
+- (Optionnel) Compte HuggingFace si vous utilisez des modèles privés
+
+---
+
+## 3. Configuration
+
+Créer un fichier `.env` à la racine du projet :
+
+```bash
+# API
+GROQ_API_KEY=gsk_votre_cle_ici
+
+# Chemins (relatifs depuis procedure_search/)
+PDF_FOLDER=../my_procedures
+INDEX_DIR=../procedure_index
+
+# Modèle d'embeddings
+EMBEDDING_MODEL=paraphrase-multilingual-MiniLM-L12-v2
+
+# Code d'accès panneau Direction
+ADMIN_CODE=direction2024
+
+# Port Streamlit
+STREAMLIT_SERVER_PORT=8501
+```
+
+> ⚠️ **Ne jamais commiter le `.env`** — il est exclu par `.gitignore` et `.dockerignore`.
+
+---
+
+## 4. Démarrage rapide (Docker)
+
+### Première installation
+
+```bash
+# Build de l'image (5-10 min la première fois)
+make build
+
+# Lancement
+make run
+```
+
+L'application est accessible sur :
+- Local : http://localhost:8501
+- Réseau local : http://IP_DU_PC:8501 (voir section 7)
+
+### Commandes Make disponibles
+
+| Commande | Action |
+|----------|--------|
+| `make build` | Build l'image Docker (cache optimisé) |
+| `make run` | Démarre le conteneur en arrière-plan |
+| `make stop` | Arrête et supprime le conteneur |
+| `make quick` | Redémarre rapide (stop + run) |
+| `make dev` | Mode développement (code en volume, hot-reload) |
+| `make logs` | Affiche les logs en temps réel |
+| `make shell` | Ouvre un shell dans le conteneur |
+| `make clean` | Supprime l'image + volumes cache |
+
+### Sans Make (Windows natif)
 
 ```powershell
-python -m PyInstaller --noconsole --onefile --name "Assistant Procedures" --icon="nom-du-fichier-logo.ico" --add-data "assets;assets" --exclude-module tkinter --exclude-module unittest .\launcher.py
+# Build
+docker build -t assistant-procedures .
+
+# Run
+docker run -d -p 8501:8501 --env-file .env -v "./my_procedures:/app/my_procedures" -v "./procedure_index:/app/procedure_index" --name assistant-procedures assistant-procedures
 ```
 
 ---
 
-## 🔄 Mise à jour de l'index de procédures
+## 5. Mise à jour de l'index
 
-Pour ajouter de nouveaux documents à la base de connaissances :
+### Méthode 1 : Panneau Direction (recommandé)
 
-1. Déposez les nouveaux fichiers PDF dans le dossier source configuré (`pdf_folder` dans `config.py`).
-2. Exécutez le script d'indexation :
-   ```powershell
-   python main.py
-   ```
-3. Seuls les fichiers PDF non encore indexés seront traités (indexation incrémentale) — les documents déjà indexés ne sont pas retraités.
-4. Une fois l'indexation terminée, relancez l'application pour que les nouvelles procédures soient prises en compte.
+1. Se connecter en mode **Direction** (code défini dans `.env`)
+2. Glisser-déposer le nouveau PDF dans le panneau latéral
+3. Cliquer sur **🚀 Réindexer la base**
+4. Rafraîchir la page (`F5`)
+
+### Méthode 2 : Ligne de commande
+
+```bash
+# Ajouter les PDFs dans my_procedures/
+# Puis exécuter dans WSL :
+python procedure_search/main.py
+```
+
+> L'indexation est **incrémentale** : seuls les PDFs non encore indexés sont traités.
 
 ---
 
-## ⚙️ Prérequis techniques
+## 6. Recompilation du launcher Windows
 
-- Python 3.x avec les dépendances listées dans `requirements.txt`
-- Tesseract OCR (avec le pack de langue français) installé sur la machine
-- Poppler (pour la conversion PDF → image)
-- Une clé API valide pour le LLM (stockée en variable d'environnement, jamais en dur dans le code)
+Le launcher `.exe` permet aux utilisateurs Windows d'ouvrir l'application via un double-clic, sans connaître l'URL.
+
+### Prérequis
+
+```powershell
+pip install pyinstaller
+```
+
+### Commande de build
+
+```powershell
+python -m PyInstaller `
+  --noconsole `
+  --onefile `
+  --name "Assistant Procedures" `
+  --icon="logodef.ico" `
+  --exclude-module tkinter `
+  --exclude-module unittest `
+  .\launcher.py
+```
+
+L'exécutable est généré dans `dist/Assistant Procedures.exe`.
+
+> **Note** : Le `launcher.py` modifie le fichier `hosts` de Windows (nécessite les droits admin) pour créer le domaine local `AssistantProcedure.mg`.
+
+---
+
+## 7. Déploiement réseau
+
+### Accès depuis les autres PC
+
+1. **Trouver l'IP du PC serveur** :
+   ```powershell
+   ipconfig | findstr "IPv4"
+   ```
+
+2. **Ouvrir le firewall Windows** (PowerShell admin) :
+   ```powershell
+   New-NetFirewallRule -DisplayName "Streamlit 8501" -Direction Inbound -LocalPort 8501 -Protocol TCP -Action Allow
+   ```
+
+3. **WSL2 uniquement** — Créer le port forwarding :
+   ```powershell
+   $wslIp = (wsl hostname -I).Trim().Split()[0]
+   netsh interface portproxy add v4tov4 listenport=8501 listenaddress=0.0.0.0 connectport=8501 connectaddress=$wslIp
+   ```
+
+4. **URL à communiquer aux utilisateurs** :
+   ```
+   http://192.168.x.x:8501
+   ```
+
+### Mode Mirrored (WSL2 — Windows 11 22H2+)
+
+Pour éviter le `netsh`, créer `C:\Users\%USERNAME%\.wslconfig` :
+
+```ini
+[wsl2]
+networkingMode=mirrored
+```
+
+Puis `wsl --shutdown` et relancer.
+
+---
+
+## 8. Troubleshooting
+
+| Problème | Cause | Solution |
+|----------|-------|----------|
+| `ModuleNotFoundError` | Lib manquante dans `requirements.txt` | Ajouter et `make build` |
+| `Invalid API Key` | Clé Groq erronée/expirée | Vérifier sur console.groq.com |
+| `L'index n'existe pas encore` | `procedure_index/` vide ou mal monté | Vérifier le volume `-v ./procedure_index:/app/procedure_index` |
+| Modèle re-téléchargé à chaque run | Cache corrompu | `docker volume rm hf_cache torch_cache` puis `make run` |
+| Barre blanche en bas (navigateur) | CSS Streamlit natif | Utiliser `.streamlit/config.toml` avec `base = "dark"` |
+| `JSONDecodeError` (sentence-transformers) | Cache HuggingFace incomplet | Supprimer les volumes cache et relancer |
 
 ---
 
 ## 📩 Contact
 
-Pour toute question technique sur le projet, contactez :
-**RANDRIANAIVORAVELONA Toky Tiavina**
-
----
----
-
-# 👨‍💻 DEV.md — Developer Guide *(English version)*
-
-This document is intended for developers and technical administrators of the project, covering maintenance, data updates, and application build/packaging.
+**Développeur** : RANDRIANAIVORAVELONA Toky Tiavina
 
 ---
 
-## 📁 Python File Structure (`.py`)
-
-The project's architecture is modular and separated by responsibility:
-
-```
-├── config.py       # Global configuration (paths, models, parameters)
-├── main.py         # Document indexing and vectorization script
-├── indexing.py     # Vector search engine and similarity calculations
-├── ai.py           # LLM integration and response streaming
-├── app.py          # Streamlit user interface and CSS styling
-└── launcher.py     # Entry point script for execution and PyInstaller packaging
-```
-
-### Module details
-
-- **`config.py`**: Centralizes configuration variables (e.g. `EMBEDDING_MODEL_NAME`, `index_data/` folder paths, model parameters).
-- **`main.py`**: Script run to read source documents, extract text, split it into *chunks*, and generate the embeddings matrix.
-- **`indexing.py`**: Contains the semantic search functions. Loads the index and computes cosine similarity (via `numpy`) between the user's question and the *chunks*.
-- **`ai.py`**: Handles building the RAG prompt, communicating with the language model (LLM), and returning the response as a text stream.
-- **`app.py`**: Main Streamlit application. Handles the web layout, custom CSS rules (dark mode, removal of native borders/containers), and user interaction.
-- **`launcher.py`**: Main application launcher. Starts the Streamlit server in the background and opens the default web browser. This file serves as the entry point for PyInstaller.
-
----
-
-## 🛠️ Rebuilding the Launcher
-
-To regenerate the standalone `Assistant Procedures.exe` executable after a code change:
-
-```powershell
-python -m PyInstaller --noconsole --onefile --name "Assistant Procedures" --icon="logodef.ico" --exclude-module tkinter --exclude-module unittest .\launcher.py
-```
-
----
-
-## 🔄 Updating the Procedure Index
-
-To add new documents to the knowledge base:
-
-1. Drop the new PDF files into the configured source folder (`pdf_folder` in `config.py`).
-2. Run the indexing script:
-   ```powershell
-   python main.py
-   ```
-3. Only PDF files not yet indexed will be processed (incremental indexing) — already-indexed documents are not reprocessed.
-4. Once indexing is complete, restart the application so the new procedures are taken into account.
-
----
-
-## ⚙️ Technical Requirements
-
-- Python 3.x with the dependencies listed in `requirements.txt`
-- Tesseract OCR (with the French language pack) installed on the machine
-- Poppler (for PDF → image conversion)
-- A valid API key for the LLM (stored as an environment variable, never hardcoded)
-
----
-
-## 📩 Contact
-
-For any technical questions about the project, contact:
-**RANDRIANAIVORAVELONA Toky Tiavina**
+*Dernière mise à jour : Août 2026*
