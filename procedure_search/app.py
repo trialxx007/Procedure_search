@@ -14,7 +14,116 @@ st.set_page_config(
     page_title="Recherche de Procédures",
     page_icon="assets/logodef.png",
     layout="wide",
+    initial_sidebar_state="collapsed",
 )
+
+# ============================================================
+# CSS + HERO
+# ============================================================
+def get_base64_image(image_path):
+    with open(image_path, "rb") as img_file:
+        return base64.b64encode(img_file.read()).decode('utf-8')
+
+
+logo_base64 = get_base64_image("assets/logodef.png") if os.path.exists("assets/logodef.png") else ""
+
+css_block = '''
+<style>
+/* Fond global */
+.stApp {
+    background: #0f172a !important;
+}
+
+/* Cacher header/footer */
+header, footer, [data-testid='stHeader'] {
+    display: none !important;
+}
+
+/* ===== BARRE DE CHAT ===== */
+[data-testid='stBottom'] {
+    background: transparent !important;
+    background-color: transparent !important;
+}
+[data-testid='stBottom'] > div {
+    background: transparent !important;
+    background-color: transparent !important;
+}
+[data-testid='stBottomBlockContainer'] {
+    background: transparent !important;
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+[data-testid='stBottomBlockContainer'] > div {
+    background: transparent !important;
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+[data-testid='stChatInputContainer'] {
+    background: transparent !important;
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+[data-testid='stChatInputContainer'] > div {
+    background: transparent !important;
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+[data-testid='stChatInput'] {
+    background-color: #1e293b !important;
+    border: 1px solid #334155 !important;
+    border-radius: 14px !important;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4) !important;
+}
+[data-testid='stChatInput'] textarea {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    caret-color: #60a5fa !important;
+}
+[data-testid='stChatInput'] button {
+    background-color: #2563eb !important;
+    color: #ffffff !important;
+    border-radius: 8px !important;
+}
+
+/* Bouton Accueil fixé en haut à gauche */
+.st-key-btn_home_top {
+    position: fixed !important;
+    top: 16px !important;
+    left: 20px !important;
+    z-index: 999999 !important;
+    width: auto !important;
+}
+.st-key-btn_home_top > button {
+    width: auto !important;
+    background-color: #1e293b !important;
+    color: #cbd5e1 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 8px !important;
+    padding: 0.4rem 0.9rem !important;
+    font-size: 0.85rem !important;
+    font-weight: 500 !important;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4) !important;
+    cursor: pointer !important;
+}
+.st-key-btn_home_top > button:hover {
+    background-color: #334155 !important;
+    color: #ffffff !important;
+    border-color: #60a5fa !important;
+}
+</style>
+<div style="text-align:center; margin:2rem 0;">
+    <img src="data:image/png;base64,LOGO_PLACEHOLDER" style="width:68px; border-radius:16px;">
+    <h1 style="color:#fff; font-size:36px; margin-top:0.5rem;">Assistant Procédures</h1>
+</div>
+'''
+
+css_block = css_block.replace('LOGO_PLACEHOLDER', logo_base64)
+st.markdown(css_block, unsafe_allow_html=True)
+
 
 # ============================================================
 # LOGS AMÉLIORÉS
@@ -150,6 +259,17 @@ admin_name = st.session_state.admin_name
 
 
 # ============================================================
+# BOUTON RETOUR ACCUEIL
+# ============================================================
+if st.session_state.role is not None:
+    if st.button("🏠 Accueil", key="btn_home_top"):
+        st.session_state.role = None
+        st.session_state.admin_unlocked = False
+        st.session_state.admin_name = ""
+        st.rerun()
+
+
+# ============================================================
 # SIDEBAR — ADMIN & UTILISATEUR
 # ============================================================
 with st.sidebar:
@@ -261,90 +381,6 @@ with st.sidebar:
         if st.button("Changer de rôle"):
             st.session_state.role = None
             st.rerun()
-
-
-# ============================================================
-# CSS + HERO
-# ============================================================
-def get_base64_image(image_path):
-    with open(image_path, "rb") as img_file:
-        return base64.b64encode(img_file.read()).decode('utf-8')
-
-
-logo_base64 = get_base64_image("assets/logodef.png") if os.path.exists("assets/logodef.png") else ""
-
-css_block = '''
-<style>
-/* Fond global */
-.stApp {
-    background: #0f172a !important;
-}
-
-/* Cacher header/footer */
-header, footer, [data-testid="stHeader"] {
-    display: none !important;
-}
-
-/* ===== BARRE DE CHAT : tout rendre transparent sauf l'input ===== */
-[data-testid="stBottom"] {
-    background: transparent !important;
-    background-color: transparent !important;
-}
-[data-testid="stBottom"] > div {
-    background: transparent !important;
-    background-color: transparent !important;
-}
-[data-testid="stBottomBlockContainer"] {
-    background: transparent !important;
-    background-color: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-}
-[data-testid="stBottomBlockContainer"] > div {
-    background: transparent !important;
-    background-color: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-}
-[data-testid="stChatInputContainer"] {
-    background: transparent !important;
-    background-color: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-}
-[data-testid="stChatInputContainer"] > div {
-    background: transparent !important;
-    background-color: transparent !important;
-    border: none !important;
-    box-shadow: none !important;
-}
-
-/* L'input lui-même */
-[data-testid="stChatInput"] {
-    background-color: #1e293b !important;
-    border: 1px solid #334155 !important;
-    border-radius: 14px !important;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4) !important;
-}
-[data-testid="stChatInput"] textarea {
-    color: #ffffff !important;
-    -webkit-text-fill-color: #ffffff !important;
-    caret-color: #60a5fa !important;
-}
-[data-testid="stChatInput"] button {
-    background-color: #2563eb !important;
-    color: #ffffff !important;
-    border-radius: 8px !important;
-}
-</style>
-<div style="text-align:center; margin:2rem 0;">
-    <img src="data:image/png;base64,LOGO_PLACEHOLDER" style="width:68px; border-radius:16px;">
-    <h1 style="color:#fff; font-size:36px; margin-top:0.5rem;">Assistant Procédures</h1>
-</div>
-'''
-
-css_block = css_block.replace('LOGO_PLACEHOLDER', logo_base64)
-st.markdown(css_block, unsafe_allow_html=True)
 
 
 # ============================================================
