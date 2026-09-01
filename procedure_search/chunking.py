@@ -29,7 +29,12 @@ def split_into_sheets(full_text):
     positions = [m.start() for m in marker_re.finditer(normalized)]
 
     if not positions:
-        return []
+        # Aucun marqueur de fiche trouvé : le document n'est pas au format
+        # "FICHE DESCRIPTIVE DE PROCEDURE" (annexe, affichage, fiche technique,
+        # enregistrement, etc.). On l'indexe quand même comme une seule sheet.
+        page_markers = get_page_markers(full_text)
+        start_page = find_page_at_position(0, page_markers)
+        return [{"text": full_text.strip(), "start_page": start_page}]
 
     page_markers = get_page_markers(full_text)
 

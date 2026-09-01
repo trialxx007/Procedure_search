@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import time
 import random
+import re
 from config import GROQ_API_KEY
 from groq import Groq
 
@@ -9,135 +10,113 @@ client = Groq(api_key=GROQ_API_KEY)
 executor = ThreadPoolExecutor(max_workers=30)
 
 GROQ_MODELS = [
-    "llama-3.3-70b-versatile",
-    "llama-3.1-70b-versatile",
-    "llama-3.3-70b-specdec",
-    "mixtral-8x7b-32768",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
 ]
 
 
 def _detect_question_type(question: str) -> str:
-    """Détecte le type de question : A=définition, B=procédure, C=acteurs."""
     q = question.lower().strip()
-    q_clean = q.replace('?', '').replace('!', '').replace('.', '').strip()
+    q_clean = q.replace('?', '').replace('!', '').replace('.', '').replace("'", "'").strip()
     words = q_clean.split()
 
-    # --- Type A : définition simple ---
     type_a = [
         "c'est quoi", "cest quoi", "c quoi", "keske",
-        "que signifie", "definition", "définition",
-        "qu'est-ce", "qu'est ce", "quest ce", "qu'est-ce que", "qu'est ce que",
-        "sigle", "veut dire", "abréviation", "acronyme",
-        "donner la definition", "donner la définition",
-        "signification de", "sens de",
+        "que signifie", "definition", "d\u00e9finition",
+        "qu'est-ce", "qu'est ce", "quest ce",
+        "sigle", "veut dire", "abr\u00e9viation", "acronyme",
+        "donner la definition", "donner la d\u00e9finition",
+        "signification de", "sens de", "signification",
     ]
     if len(words) <= 7 and any(k in q_clean for k in type_a):
         return "A"
 
-    # --- Type C : acteurs / responsabilités / qui ---
     type_c = [
-        "qui", "responsable", "en charge de", "s'occupe", "soccupe",
-        "quel acteur", "quel rôle", "qui fait", "qui gère", "qui valide",
-        "qui produit", "qui établit", "qui vérifie", "qui contrôle",
-        "quel service", "quel département", "quel métier",
+        "qui ", "responsable", "en charge de", "s'occupe", "soccupe",
+        "quel acteur", "quel r\u00f4le", "qui fait", "qui g\u00e8re", "qui valide",
+        "qui produit", "qui \u00e9tablit", "qui v\u00e9rifie", "qui contr\u00f4le",
+        "quel service", "quel d\u00e9partement", "quel m\u00e9tier",
     ]
     if any(k in q_clean for k in type_c):
         return "C"
 
-    # --- Type B : procédure / explication ---
     return "B"
 
 
 def _summarize_history(history: list) -> str:
-    """Résume l'historique en 1-2 lignes."""
     if not history or len(history) < 2:
         return ""
     last_q = history[-2].get('content', '') if len(history) >= 2 else ''
     last_a = history[-1].get('content', '') if len(history) >= 1 else ''
-    import re
     terms = re.findall(r'\b[A-Z]{2,6}\b', last_a[:500])
-    sujet = terms[0] if terms else 'le sujet précédent'
-    return f"Sujet en cours : {sujet}. Question liée : {last_q[:80]}"
+    sujet = terms[0] if terms else 'le sujet pr\u00e9c\u00e9dent'
+    return f"Sujet en cours : {sujet}. Question li\u00e9e : {last_q[:80]}"
 
 
 @lru_cache(maxsize=100)
 def _raw_groq_call(question: str, context_text: str, history_summary: str = '', q_type: str = 'B') -> str:
-    """Appel API optimisé selon le type de question."""
 
     if q_type == 'A':
-        max_tokens = 220
+        max_tokens = 200
         temp = 0.0
-        prompt = f"""Tu réponds à une question simple de définition. Sois direct et concis.
-
-RÈGLES :
-- 1 à 2 phrases maximum. Pas plus.
-- Donne la définition brute du terme. Si c'est un sigle, développe-le.
-- Pas d'introduction, pas de conclusion, pas de 'voici la définition'.
-- Pas de processus, pas d'étapes, pas d'acteurs.
-
-Contexte :
-{context_text}
-
-Question : {question}
-
-Réponse (1-2 phrases, directe) :"""
+        prompt = (
+            "Tu es un assistant d'entreprise qui donne des définitions précises.\n\n"
+            "FORMAT OBLIGATOIRE :\n"
+            "### 🔍 Définition\n"
+            "- Si c'est un sigle ou une abréviation : d'abord développer les lettres, puis donner le sens.\n"
+            "- Réponse en 1 à 2 phrases maximum, directe et claire.\n"
+            "- Aucune intro, aucune conclusion, aucune formule de politesse.\n"
+            "- Utilise le markdown : **mot clé** en gras si pertinent.\n\n"
+            f"Contexte :\n{context_text}\n\n"
+            f"Question : {question}\n\n"
+            "Réponse :"
+        )
 
     elif q_type == 'C':
         max_tokens = 600
         temp = 0.1
-        prompt = f"""Tu réponds à une question sur les ACTEURS et RESPONSABILITÉS. L'utilisateur veut savoir QUI fait QUOI.
+        prompt = (
+            "Tu identifies les ACTEURS et leurs RESPONSABILITÉS dans un processus métier.\n\n"
+            "FORMAT OBLIGATOIRE :\n"
+            "### 👥 Acteurs identifiés\n\n"
+            "Pour chaque acteur trouvé :\n"
+            "- **👤 Nom de l'acteur ou du service** : description exacte de sa responsabilité\n\n"
+            "- Pas d'étapes, pas de processus, pas d'introduction.\n"
+            "- Base-toi uniquement sur le contexte fourni.\n"
+            "- Si un acteur a plusieurs rôles, liste-les sous le même nom.\n\n"
+            f"Contexte :\n{context_text}\n\n"
+            f"Question : {question}\n\n"
+            "Réponse :"
+        )
 
-RÈGLES STRICTES :
-- NE DÉCRIS AUCUNE ÉTAPE DE PROCESSUS. Pas de 'étape 1', 'ensuite', 'puis'.
-- Réponds sous forme de LISTE CLAIRE : chaque acteur + sa responsabilité exacte.
-- Si plusieurs acteurs ont un rôle sur le même sujet, distingue-les (qui fait quoi, qui valide, qui contrôle).
-- Mentionne les documents que chaque acteur produit ou utilise SI c'est pertinent.
-- Sois factuel, précis, basé uniquement sur le contexte fourni.
-- Pas d'introduction ni de conclusion.
-
-Contexte documentaire :
-{context_text}
-
-Question : {question}
-
-Réponse (liste des acteurs et responsabilités uniquement) :"""
-
-    else:  # Type B
+    else:
         max_tokens = 1500
         temp = 0.05
-        prompt = f"""Tu es un expert en procédures d'entreprise. Tu dois EXPLIQUER le processus de manière claire, pédagogique et structurée.
-
-RÈGLES ABSOLUES :
-- NE te contente PAS de lister des acteurs et documents. Explique CE QUI SE PASSE à chaque étape, POURQUOI c'est fait, et COMMENT ça se déroule concrètement.
-- Chaque étape doit contenir au moins 2-3 phrases d'explication narrative.
-- Mentionne les acteurs ET leur rôle spécifique dans l'étape (pas juste leur nom).
-- Mentionne les documents ET à quoi ils servent dans le processus.
-- Si tu identifies des points de vigilance, des validations ou des décisions clés, souligne-les.
-
-CONTEXTE RÉCENT : {history_summary if history_summary else 'Nouvelle conversation.'}
-
-EXTRAITS DE PROCÉDURES (sources fiables) :
-{context_text}
-
-STRUCTURE DE RÉPONSE ATTENDUE :
-1. 📌 Aperçu global (3-4 phrases qui résument le processus dans son ensemble, son objectif et son importance)
-
-2. ⏱️ Déroulement étape par étape :
-Pour chaque étape, suis ce format :
-   **Étape X : [Nom de l'étape]**
-   → **Objectif** : pourquoi cette étape existe, quel est son rôle dans le processus global.
-   → **Déroulement** : comment ça se passe concrètement, quelles sont les actions réalisées.
-   → **Acteurs impliqués** : qui fait quoi (avec leurs responsabilités spécifiques).
-   → **Documents & livrables** : quels documents sont utilisés/produits et à quoi ils servent.
-   → **Source** : document de référence.
-
-3. ⚠️ Points de vigilance (si applicable) : validations obligatoires, deadlines, risques à surveiller.
-
-4. 📄 Sources consultées : liste des documents utilisés.
-
-Question de l'utilisateur : {question}
-
-Réponse détaillée :"""
+        prompt = (
+            "Tu expliques une procédure d'entreprise de manière claire et structurée.\n\n"
+            "FORMAT OBLIGATOIRE (utilise strictement ce squelette markdown) :\n\n"
+            "### 🎯 Objectif\n"
+            "2-3 phrases sur le but global de la procédure.\n\n"
+            "### 📋 Déroulement\n\n"
+            "Pour chaque étape :\n"
+            "➡️ **Étape X : Titre de l'étape**\n"
+            "- Action concrète à réaliser (quoi + comment)\n"
+            "- 👤 **Acteur** : rôle et responsabilité\n"
+            "- 📄 **Document** : document utilisé ou produit (si applicable)\n\n"
+            "### ⚠️ Points de vigilance\n"
+            "> Valider les points critiques, risques, délais et contraintes à respecter.\n\n"
+            "---\n"
+            "_Sources : les références documentaires citées dans la réponse._\n\n"
+            "CONSIGNES :\n"
+            "- Chaque étape doit être numérotée (Étape 1, Étape 2...)\n"
+            "- Les acteurs et documents doivent être en gras avec leur emoji\n"
+            "- Ne reinvente pas d'informations, base-toi uniquement sur le contexte\n"
+            "- Sois concis mais complet\n\n"
+            f"Contexte : {history_summary if history_summary else 'Nouvelle conversation.'}\n\n"
+            f"Sources :\n{context_text}\n\n"
+            f"Question : {question}\n\n"
+            "Réponse :"
+        )
 
     last_error = None
 
@@ -151,7 +130,13 @@ Réponse détaillée :"""
                     max_tokens=max_tokens,
                     stream=False,
                 )
-                return response.choices[0].message.content.strip()
+                content = (response.choices[0].message.content or '').strip()
+                # Certains modèles "reasoning" consomment tout leur budget en
+                # raisonnement et n'émettent aucun texte visible : on passe au suivant.
+                if not content:
+                    last_error = RuntimeError(f"{model_name} a renvoyé une réponse vide")
+                    break
+                return content
 
             except Exception as e:
                 last_error = e
@@ -165,7 +150,7 @@ Réponse détaillée :"""
                 else:
                     break
 
-    return f"⚠️ Service indisponible. Réessayez dans 30s. (_{str(last_error)[:80]}_)"
+    return f"### ⚠️ Service temporairement indisponible\n\nLe service de génération est surchargé. Veuillez réessayer dans quelques instants.\n\n> _Erreur technique : {str(last_error)[:80]}_"
 
 
 def fetch_groq_response(question: str, context_text: str, history_summary: str = '', q_type: str = 'B') -> str:
@@ -173,20 +158,43 @@ def fetch_groq_response(question: str, context_text: str, history_summary: str =
     return future.result()
 
 
+def _reorder_for_sigle(question: str, context_chunks: list, q_type: str):
+    """Pour une question de type 'définition de sigle', remonte en tête
+    les chunks dont le texte contient le sigle exact (ex: 'AM')."""
+    if q_type != 'A' or not context_chunks:
+        return context_chunks
+
+    m = re.search(r'\b([A-Z]{2,6})\b', question)
+    sigle = m.group(1) if m else None
+    if not sigle:
+        return context_chunks
+
+    scored = []
+    others = []
+    for item in context_chunks:
+        text = item.get('chunk', {}).get('text', '') or ''
+        if re.search(rf'\b{re.escape(sigle)}\b', text) or re.search(rf'\b{re.escape(sigle)}\b', text.upper()):
+            scored.append(item)
+        else:
+            others.append(item)
+
+    return scored + others
+
+
 def generate_ai_response_stream(question: str, context_chunks: list, history: list = None):
     q_type = _detect_question_type(question)
 
     if q_type == 'A':
         n_chunks = 1
-        max_chars = 500
+        max_chars = 400
     elif q_type == 'C':
         n_chunks = 3
-        max_chars = 1200
-    else:  # B
+        max_chars = 1000
+    else:
         n_chunks = 4
-        max_chars = 3000
+        max_chars = 2500
 
-    chunks_to_use = context_chunks[:n_chunks]
+    chunks_to_use = _reorder_for_sigle(question, context_chunks, q_type)[:n_chunks]
 
     context_parts = []
     for item in chunks_to_use:

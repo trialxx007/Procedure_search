@@ -7,6 +7,7 @@ import faiss
 import numpy as np
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder
+import hashlib
 
 from chunking import (
     group_sentences_into_chunks,
@@ -16,8 +17,72 @@ from chunking import (
 )
 from ocr import clean_ocr_text, extract_text_ocr
 
-# Modèle de Reranking
-reranker_model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+# ---------------------------------------------------------
+# RERANKER (chargé paresseusement pour accélérer le démarrage)
+# ---------------------------------------------------------
+_reranker_model = None
+
+
+def _get_reranker():
+    global _reranker_model
+    if _reranker_model is None:
+        _reranker_model = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+    return _reranker_model
+
+
+# ---------------------------------------------------------
+# CACHE DES STRUCTURES DE RECHERCHE (FAISS + BM25)
+# Reconstruire ces index à chaque requête est coûteux.
+# On les cache et on ne les reconstruit que si les données
+# ont changé (détection via empreinte des embeddings/chunks).
+# ---------------------------------------------------------
+_cache_key = None
+_faiss_index = None
+_bm25 = None
+_cache_chunks_ref = None
+_cache_chunks_len = 0
+
+
+def _build_search_structures(indexed_chunks, embeddings):
+    """Construit (et met en cache) l'index FAISS et BM25."""
+    global _cache_key, _faiss_index, _bm25, _cache_chunks_ref, _cache_chunks_len
+
+    if not indexed_chunks:
+        return None, None
+
+    # Détection de changement rapide : même objet liste + même longueur
+    # => le contenu n'a pas changé, on réutilise les structures en cache.
+    # (La liste `indexed_chunks` est réassignée qu'après une réindexation.)
+    if (
+        _cache_key is not None
+        and _cache_chunks_ref is indexed_chunks
+        and len(indexed_chunks) == _cache_chunks_len
+    ):
+        return _faiss_index, _bm25
+
+    # Sinon (contenu changé) : reconstruire
+    bm25 = BM25Okapi([
+        re.sub(r"[^\w\s]", " ", chunk["text"]).split()
+        for chunk in indexed_chunks
+    ])
+
+    index = None
+    if embeddings is not None and len(embeddings) > 0:
+        corpus_embeddings = embeddings.astype("float32").copy()
+        faiss.normalize_L2(corpus_embeddings)
+        dimension = corpus_embeddings.shape[1]
+        index = faiss.IndexFlatIP(dimension)
+        index.add(corpus_embeddings)
+
+    _cache_key = hashlib.sha256(
+        "|".join(c["text"] for c in indexed_chunks).encode("utf-8")
+    ).hexdigest()
+    _faiss_index = index
+    _bm25 = bm25
+    _cache_chunks_ref = indexed_chunks
+    _cache_chunks_len = len(indexed_chunks)
+    return _faiss_index, _bm25
 
 
 def process_pdf(pdf_path):
@@ -57,7 +122,10 @@ def build_chunk_index(sheets, model):
     if texts:
         embeddings = model.encode(texts, batch_size=32)
     else:
-        embedding_dim = model.get_sentence_embedding_dimension()
+        if hasattr(model, "get_embedding_dimension"):
+            embedding_dim = model.get_embedding_dimension()
+        else:
+            embedding_dim = model.get_sentence_embedding_dimension()
         embeddings = np.empty((0, embedding_dim))
 
     return indexed_chunks, embeddings
@@ -65,14 +133,15 @@ def build_chunk_index(sheets, model):
 
 def save_index(sheets, indexed_chunks, embeddings, index_dir):
     os.makedirs(index_dir, exist_ok=True)
+    # Écriture JSON compacte (sans indent) pour un écriture rapide
     with open(
         os.path.join(index_dir, "sheets.json"), "w", encoding="utf-8"
     ) as f:
-        json.dump(sheets, f, ensure_ascii=False, indent=2)
+        json.dump(sheets, f, ensure_ascii=False, separators=(",", ":"))
     with open(
         os.path.join(index_dir, "chunks.json"), "w", encoding="utf-8"
     ) as f:
-        json.dump(indexed_chunks, f, ensure_ascii=False, indent=2)
+        json.dump(indexed_chunks, f, ensure_ascii=False, separators=(",", ":"))
     np.save(os.path.join(index_dir, "embeddings.npy"), embeddings)
 
 
@@ -95,26 +164,43 @@ def load_index(index_dir):
 
 # ---------------------------------------------------------
 # NOUTIL : AJOUT D'UNE MODIFICATION CIBLÉE (NOTE / PATCH)
+# Injecte instantanément le chunk + embedding dans l'index
+# SANS ré-indexer tout le corpus (rapide, adapté aux petites notes).
 # ---------------------------------------------------------
-def add_targeted_note(note_title, note_text, pdf_folder, model, index_dir):
+def add_targeted_note(
+    note_title, note_text, pdf_folder, model, index_dir,
+    author="Inconnu", note_id="",
+):
     """
-    Crée une note de modification ciblée, la sauvegarde dans les procédures
-    et l'injecte instantanément dans l'index FAISS/BM25 sans tout ré-indexer.
+    Crée une note ciblée (format ID/TITRE/AUTEUR/DATE), la sauvegarde dans
+    my_procedures et l'injecte instantanément dans l'index FAISS/BM25
+    sans tout ré-indexer (seul le nouvel embedding est calculé).
     """
     existing_sheets, existing_chunks, existing_embeddings = load_index(index_dir)
 
-    # 1. Sauvegarde du fichier texte sur le disque
+    # 1. Génération de l'ID si non fourni
+    if not note_id:
+        clean_seed = re.sub(r"[^\w]", "", note_title)[:6].upper() or "NOTE"
+        note_id = f"N-{datetime.now().strftime('%Y%m%d%H%M%S')}-{clean_seed}"
+
+    # 2. Sauvegarde du fichier texte sur le disque
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     clean_title = re.sub(r"[^\w\s-]", "", note_title).strip().replace(" ", "_")
-    filename = f"NOTE_{timestamp}_{clean_title}.txt"
+    filename = f"NOTE_{clean_title}_{timestamp}.txt"
     file_path = os.path.join(pdf_folder, filename)
 
-    formatted_content = f"NOTE DE MISE À JOUR : {note_title}\nDATE : {datetime.now().strftime('%d/%m/%Y')}\n\nCONSIGNE / MODIFICATION :\n{note_text}"
+    formatted_content = (
+        f"ID: {note_id}\n"
+        f"TITRE: {note_title}\n"
+        f"AUTEUR: {author}\n"
+        f"DATE: {datetime.now().isoformat()}\n\n"
+        f"{note_text}"
+    )
     os.makedirs(pdf_folder, exist_ok=True)
     with open(file_path, "w", encoding="utf-8") as f:
         f.write(formatted_content)
 
-    # 2. Création de la Sheet et du Chunk pour cette note
+    # 3. Création de la Sheet et du Chunk pour cette note
     new_sheet = {
         "title": f"Note: {note_title}",
         "full_text": formatted_content,
@@ -131,10 +217,10 @@ def add_targeted_note(note_title, note_text, pdf_folder, model, index_dir):
         "source_file": filename
     }
 
-    # 3. Calcul de l'embedding pour cette note uniquement
+    # 4. Calcul de l'embedding pour cette note uniquement (pas tout le corpus)
     new_embedding = model.encode([formatted_content], convert_to_numpy=True)
 
-    # 4. Fusion avec l'index existant
+    # 5. Fusion incrémentale avec l'index existant
     total_sheets = existing_sheets + [new_sheet]
     total_chunks = existing_chunks + [new_chunk]
 
@@ -144,7 +230,55 @@ def add_targeted_note(note_title, note_text, pdf_folder, model, index_dir):
         total_embeddings = new_embedding
 
     save_index(total_sheets, total_chunks, total_embeddings, index_dir)
+
+    # 6. Invalidation du cache FAISS/BM25 (la liste de chunks a changé)
+    global _cache_key
+    _cache_key = None
     return filename, total_sheets, total_chunks, total_embeddings
+
+
+def remove_source_from_index(source_file, index_dir):
+    """
+    Retire toutes les sheets/chunks associés à un fichier source (note supprimée)
+    de l'index, de façon incrémentale, sans ré-indexer tout le corpus.
+    Retourne (sheets, chunks, embeddings) mis à jour.
+    """
+    sheets, chunks, embeddings = load_index(index_dir)
+    if not sheets:
+        return sheets, chunks, embeddings
+
+    # Garder les sheets qui ne correspondent pas au fichier supprimé,
+    # en mémorisant leur position d'origine pour réassigner les sheet_index.
+    keep_positions = []  # (nouvel_index, ancien_index) pour les sheets conservées
+    new_sheets = []
+    for old_idx, s in enumerate(sheets):
+        if s.get("source_file") != source_file:
+            new_sheets.append(s)
+            keep_positions.append((len(new_sheets) - 1, old_idx))
+
+    # Map ancien sheet_index -> nouveau sheet_index
+    old_to_new = {old: new for new, old in keep_positions}
+
+    new_chunks = []
+    keep_emb_mask = []
+    for c in chunks:
+        old_sheet_index = c.get("sheet_index", -1)
+        if old_sheet_index in old_to_new:
+            cc = dict(c)
+            cc["sheet_index"] = old_to_new[old_sheet_index]
+            new_chunks.append(cc)
+            keep_emb_mask.append(True)
+        else:
+            keep_emb_mask.append(False)
+
+    if embeddings is not None and len(embeddings) == len(keep_emb_mask):
+        embeddings = embeddings[np.array(keep_emb_mask, dtype=bool)]
+
+    save_index(new_sheets, new_chunks, embeddings, index_dir)
+
+    global _cache_key
+    _cache_key = None
+    return new_sheets, new_chunks, embeddings
 
 
 def update_index(pdf_folder, model, index_dir):
@@ -212,15 +346,12 @@ def search_faiss(question, indexed_chunks, embeddings, model, top_n=8):
     if len(embeddings) == 0:
         return []
 
-    corpus_embeddings = embeddings.astype("float32").copy()
-    faiss.normalize_L2(corpus_embeddings)
+    index, _ = _build_search_structures(indexed_chunks, embeddings)
+    if index is None:
+        return []
 
     question_embedding = model.encode([question]).astype("float32")
     faiss.normalize_L2(question_embedding)
-
-    dimension = corpus_embeddings.shape[1]
-    index = faiss.IndexFlatIP(dimension)
-    index.add(corpus_embeddings)
 
     scores, indices = index.search(question_embedding, top_n)
 
@@ -235,11 +366,9 @@ def search_bm25(question, indexed_chunks, top_n=8):
     if not indexed_chunks:
         return []
 
-    tokenized_corpus = [
-        re.sub(r"[^\w\s]", " ", chunk["text"]).split()
-        for chunk in indexed_chunks
-    ]
-    bm25 = BM25Okapi(tokenized_corpus)
+    _, bm25 = _build_search_structures(indexed_chunks, None)
+    if bm25 is None:
+        return []
 
     tokenized_query = re.sub(r"[^\w\s]", " ", question).split()
     scores = bm25.get_scores(tokenized_query)
@@ -277,7 +406,7 @@ def search_hybrid_rerank(
     candidate_chunks = [indexed_chunks[idx] for idx in candidate_indices]
 
     pairs = [[question, chunk["text"]] for chunk in candidate_chunks]
-    rerank_scores = reranker_model.predict(pairs)
+    rerank_scores = _get_reranker().predict(pairs)
 
     results = []
     for i, score in enumerate(rerank_scores):

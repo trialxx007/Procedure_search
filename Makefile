@@ -10,7 +10,7 @@ ENV_DOCKER     := .env.docker
 quick: stop build run
 
 build:
-	docker build -t $(IMAGE_NAME) .
+	docker build --no-cache -t $(IMAGE_NAME) .
 
 $(ENV_DOCKER): $(ENV_FILE)
 	@cp $< $@

@@ -1,7 +1,7 @@
 # 👨‍💻 DEV.md — Guide du Développeur
 
-> **Projet** : Assistant Procédures  
-> **Auteur** : RANDRIANAIVORAVELONA Toky Tiavina  
+> **Projet** : Assistant Procédures
+> **Auteur** : RANDRIANAIVORAVELONA Toky Tiavina
 > **Stack** : Python 3.11, Streamlit, Sentence-Transformers, FAISS, Groq API, Docker
 
 ---
@@ -12,7 +12,7 @@
 2. [Prérequis](#2-prérequis)
 3. [Configuration](#3-configuration)
 4. [Démarrage rapide (Docker)](#4-démarrage-rapide-docker)
-5. [Mise à jour de l'index](#5-mise-à-jour-de-lindex)
+5. [Mise à jour de l&#39;index](#5-mise-à-jour-de-lindex)
 6. [Recompilation du launcher Windows](#6-recompilation-du-launcher-windows)
 7. [Déploiement réseau](#7-déploiement-réseau)
 8. [Troubleshooting](#8-troubleshooting)
@@ -49,16 +49,16 @@ Reading_procedures_git/
 
 ### Détail des modules
 
-| Fichier | Rôle |
-|---------|------|
-| `config.py` | Centralise la config : `EMBEDDING_MODEL_NAME`, `INDEX_DIR`, `PDF_FOLDER`, `GROQ_API_KEY` via `python-dotenv`. |
-| `main.py` | Indexation incrémentale : lit les PDFs non encore indexés, extrait le texte, génère les embeddings et sauvegarde l'index. |
-| `indexing.py` | Chargement de l'index + recherche hybride (FAISS + BM25 + re-ranking). Exporte `search_chunks()`. |
-| `chunking.py` | Découpage des PDFs en chunks sémantiques avec métadonnées (source, pages). |
-| `ocr.py` | Extraction de texte depuis les PDFs scannés via `pdf2image` + `pytesseract`. |
-| `ai.py` | Construction du prompt RAG détaillé (matrice de responsabilité, sources, traçabilité) et appel à l'API Groq en streaming. |
-| `app.py` | Application Streamlit : landing page (User / Direction), chat, panneau admin (upload + réindexation), thème sombre. |
-| `launcher.py` | Lanceur Windows : modifie le fichier `hosts` pour créer un nom de domaine local et ouvre le navigateur en mode app. |
+| Fichier         | Rôle                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `config.py`   | Centralise la config :`EMBEDDING_MODEL_NAME`, `INDEX_DIR`, `PDF_FOLDER`, `GROQ_API_KEY` via `python-dotenv`.          |
+| `main.py`     | Indexation incrémentale : lit les PDFs non encore indexés, extrait le texte, génère les embeddings et sauvegarde l'index.   |
+| `indexing.py` | Chargement de l'index + recherche hybride (FAISS + BM25 + re-ranking). Exporte`search_chunks()`.                              |
+| `chunking.py` | Découpage des PDFs en chunks sémantiques avec métadonnées (source, pages).                                                  |
+| `ocr.py`      | Extraction de texte depuis les PDFs scannés via`pdf2image` + `pytesseract`.                                                |
+| `ai.py`       | Construction du prompt RAG détaillé (matrice de responsabilité, sources, traçabilité) et appel à l'API Groq en streaming. |
+| `app.py`      | Application Streamlit : landing page (User / Direction), chat, panneau admin (upload + réindexation), thème sombre.           |
+| `launcher.py` | Lanceur Windows : modifie le fichier`hosts` pour créer un nom de domaine local et ouvre le navigateur en mode app.           |
 
 ---
 
@@ -116,21 +116,22 @@ make run
 ```
 
 L'application est accessible sur :
+
 - Local : http://localhost:8501
 - Réseau local : http://IP_DU_PC:8501 (voir section 7)
 
 ### Commandes Make disponibles
 
-| Commande | Action |
-|----------|--------|
-| `make build` | Build l'image Docker (cache optimisé) |
-| `make run` | Démarre le conteneur en arrière-plan |
-| `make stop` | Arrête et supprime le conteneur |
-| `make quick` | Redémarre rapide (stop + run) |
-| `make dev` | Mode développement (code en volume, hot-reload) |
-| `make logs` | Affiche les logs en temps réel |
-| `make shell` | Ouvre un shell dans le conteneur |
-| `make clean` | Supprime l'image + volumes cache |
+| Commande       | Action                                           |
+| -------------- | ------------------------------------------------ |
+| `make build` | Build l'image Docker (cache optimisé)           |
+| `make run`   | Démarre le conteneur en arrière-plan           |
+| `make stop`  | Arrête et supprime le conteneur                 |
+| `make quick` | Redémarre rapide (stop + run)                   |
+| `make dev`   | Mode développement (code en volume, hot-reload) |
+| `make logs`  | Affiche les logs en temps réel                  |
+| `make shell` | Ouvre un shell dans le conteneur                 |
+| `make clean` | Supprime l'image + volumes cache                 |
 
 ### Sans Make (Windows natif)
 
@@ -199,22 +200,23 @@ L'exécutable est généré dans `dist/Assistant Procedures.exe`.
 ### Accès depuis les autres PC
 
 1. **Trouver l'IP du PC serveur** :
+
    ```powershell
    ipconfig | findstr "IPv4"
    ```
-
 2. **Ouvrir le firewall Windows** (PowerShell admin) :
+
    ```powershell
    New-NetFirewallRule -DisplayName "Streamlit 8501" -Direction Inbound -LocalPort 8501 -Protocol TCP -Action Allow
    ```
-
 3. **WSL2 uniquement** — Créer le port forwarding :
+
    ```powershell
    $wslIp = (wsl hostname -I).Trim().Split()[0]
    netsh interface portproxy add v4tov4 listenport=8501 listenaddress=0.0.0.0 connectport=8501 connectaddress=$wslIp
    ```
-
 4. **URL à communiquer aux utilisateurs** :
+
    ```
    http://192.168.x.x:8501
    ```
@@ -234,14 +236,14 @@ Puis `wsl --shutdown` et relancer.
 
 ## 8. Troubleshooting
 
-| Problème | Cause | Solution |
-|----------|-------|----------|
-| `ModuleNotFoundError` | Lib manquante dans `requirements.txt` | Ajouter et `make build` |
-| `Invalid API Key` | Clé Groq erronée/expirée | Vérifier sur console.groq.com |
-| `L'index n'existe pas encore` | `procedure_index/` vide ou mal monté | Vérifier le volume `-v ./procedure_index:/app/procedure_index` |
-| Modèle re-téléchargé à chaque run | Cache corrompu | `docker volume rm hf_cache torch_cache` puis `make run` |
-| Barre blanche en bas (navigateur) | CSS Streamlit natif | Utiliser `.streamlit/config.toml` avec `base = "dark"` |
-| `JSONDecodeError` (sentence-transformers) | Cache HuggingFace incomplet | Supprimer les volumes cache et relancer |
+| Problème                                   | Cause                                   | Solution                                                         |
+| ------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------- |
+| `ModuleNotFoundError`                     | Lib manquante dans`requirements.txt`  | Ajouter et`make build`                                         |
+| `Invalid API Key`                         | Clé Groq erronée/expirée             | Vérifier sur console.groq.com                                   |
+| `L'index n'existe pas encore`             | `procedure_index/` vide ou mal monté | Vérifier le volume`-v ./procedure_index:/app/procedure_index` |
+| Modèle re-téléchargé à chaque run      | Cache corrompu                          | `docker volume rm hf_cache torch_cache` puis `make run`      |
+| Barre blanche en bas (navigateur)           | CSS Streamlit natif                     | Utiliser`.streamlit/config.toml` avec `base = "dark"`        |
+| `JSONDecodeError` (sentence-transformers) | Cache HuggingFace incomplet             | Supprimer les volumes cache et relancer                          |
 
 ---
 

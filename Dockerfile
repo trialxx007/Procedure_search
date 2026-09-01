@@ -27,8 +27,9 @@ ENV POPPLER_BIN=/usr/bin
 ENV INDEX_DIR=/app/procedure_index
 ENV PDF_FOLDER=/app/my_procedures
 ENV EMBEDDING_MODEL=paraphrase-multilingual-MiniLM-L12-v2
+ENV TZ=Indian/Antananarivo
 
 EXPOSE 8501
 
-# Désactive le file watcher (supprime les warnings torchvision inutiles)
-CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.fileWatcherType=none"]
+# Rechargement auto quand le code change (utile en dev avec volume monté)
+CMD ["streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.runOnSave=true"]

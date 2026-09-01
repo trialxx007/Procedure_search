@@ -4,24 +4,9 @@ primaryColor = "#2563eb"
 backgroundColor = "#0f172a"
 secondaryBackgroundColor = "#1e293b"
 textColor = "#f8fafc"
-
-# Couleur principale (boutons, éléments actifs)
-primaryColor = "#0056b3"
-
-# Couleur de fond principal
-backgroundColor = "#0e1117"
-
-# Couleur des cartes / zones de saisie / barre latérale
-secondaryBackgroundColor = "#262730"
-
-# Couleur du texte
-textColor = "#FFFFFF"
-
-# Police de caractères
 font = "sans serif"
 
 [client]
-# Masque le menu de dev pour les utilisateurs
 toolbarMode = "minimal"
 
 [browser]

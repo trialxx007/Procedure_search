@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import re
 import numpy as np
 import streamlit as st
 from datetime import datetime
@@ -8,7 +9,16 @@ from sentence_transformers import SentenceTransformer
 
 from ai import generate_ai_response_stream
 from config import EMBEDDING_MODEL_NAME, INDEX_DIR
-from indexing import search_chunks
+from indexing import add_targeted_note, remove_source_from_index, search_chunks, update_index
+from note_validator import validate_note
+
+
+def sanitize_filename(name: str) -> str:
+    """Supprime les caractères dangereux d'un nom de fichier."""
+    name = re.sub(r'[<>:"/\\|?*]', '', name)
+    name = re.sub(r'\.{2,}', '.', name)
+    name = name.strip('. ')
+    return name or "unnamed"
 
 st.set_page_config(
     page_title="Recherche de Procédures",
@@ -87,6 +97,98 @@ header, footer, [data-testid='stHeader'] {
     background-color: #2563eb !important;
     color: #ffffff !important;
     border-radius: 8px !important;
+}
+
+/* Forcer la barre de saisie en bas de l'écran,
+   TOUJOURS visible pendant le scroll des réponses */
+[data-testid="stBottomBlockContainer"] {
+    position: fixed !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    z-index: 9999 !important;
+    padding: 0.75rem 1rem 1rem 1rem !important;
+}
+[data-testid="stBottomBlockContainer"] > div {
+    max-width: 100% !important;
+}
+/* Ajouter une marge basse au contenu pour ne pas être masqué par la barre */
+[data-testid="stMainBlockContainer"],
+.stMainBlockContainer {
+    padding-bottom: 6rem !important;
+}
+
+/* ===== STYLE DES RÉPONSES ===== */
+/* Headers dans les réponses markdown */
+[data-testid="stChatMessage"] h3 {
+    font-size: 1.1rem !important;
+    font-weight: 700 !important;
+    margin-top: 1.2rem !important;
+    margin-bottom: 0.5rem !important;
+    padding-bottom: 0.3rem !important;
+    border-bottom: 2px solid #334155 !important;
+}
+[data-testid="stChatMessage"] h3:first-child {
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+}
+
+/* Callouts / blockquotes (points de vigilance) */
+[data-testid="stChatMessage"] blockquote {
+    background: rgba(30, 41, 59, 0.7) !important;
+    border-left: 4px solid #f59e0b !important;
+    border-radius: 0 8px 8px 0 !important;
+    padding: 0.8rem 1rem !important;
+    margin: 0.8rem 0 !important;
+    color: #fbbf24 !important;
+    font-style: normal !important;
+    font-size: 0.92rem !important;
+}
+
+/* Listes dans les réponses */
+[data-testid="stChatMessage"] ul,
+[data-testid="stChatMessage"] ol {
+    padding-left: 1.2rem !important;
+    line-height: 1.7 !important;
+}
+[data-testid="stChatMessage"] li {
+    margin-bottom: 0.3rem !important;
+    font-size: 0.95rem !important;
+}
+
+/* Texte en gras dans les réponses (acteurs, documents) */
+[data-testid="stChatMessage"] strong {
+    color: #93c5fd !important;
+}
+
+/* Séparateur HR */
+[data-testid="stChatMessage"] hr {
+    border: none !important;
+    border-top: 1px solid #334155 !important;
+    margin: 1rem 0 !important;
+}
+
+/* Texte italique dans les réponses */
+[data-testid="stChatMessage"] em {
+    color: #94a3b8 !important;
+    font-size: 0.88rem !important;
+}
+
+/* Style du chat message assistant */
+[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-assistant"]) {
+    background: transparent !important;
+    padding: 0.5rem 0 !important;
+}
+
+/* Style du chat message user */
+[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {
+    background: transparent !important;
+}
+
+/* ===== ANIMATION SPINNER ===== */
+.stSpinner > div {
+    border-color: #2563eb !important;
+    border-top-color: #60a5fa !important;
 }
 
 /* Bouton Accueil fixé en haut à gauche */
@@ -270,6 +372,25 @@ if st.session_state.role is not None:
 
 
 # ============================================================
+# ONGLETS PRINCIPAUX
+# `key` permet de connaître l'onglet actif via st.session_state.
+# Quand une question vient d'être posée, on bascule sur l'onglet
+# Chat AVANT toute instanciation du widget tabs (obligation
+# Streamlit : on ne peut pas modifier la key d'un widget déjà créé).
+# ============================================================
+if "pending_question" not in st.session_state:
+    st.session_state.pending_question = None
+
+if st.session_state.pending_question and "main_tabs" in st.session_state:
+    st.session_state.main_tabs = 0
+
+if is_admin:
+    tab_chat, tab_notes = st.tabs(["💬 Chat", "📝 Notes"], key="main_tabs", on_change="rerun")
+else:
+    tab_chat = st.tabs(["💬 Chat"], key="main_tabs", on_change="rerun")[0]
+
+
+# ============================================================
 # SIDEBAR — ADMIN & UTILISATEUR
 # ============================================================
 with st.sidebar:
@@ -286,43 +407,23 @@ with st.sidebar:
         st.markdown("#### 📄 Ajouter un document PDF")
         uploaded_pdf = st.file_uploader("Choisir un fichier", type="pdf", label_visibility="collapsed")
         if uploaded_pdf is not None:
-            save_path = os.path.join("..", "my_procedures", uploaded_pdf.name)
+            safe_name = sanitize_filename(uploaded_pdf.name)
+            save_path = os.path.join("..", "my_procedures", safe_name)
             with open(save_path, "wb") as f2:
                 f2.write(uploaded_pdf.getbuffer())
-            log_action(admin_name, "UPLOAD_PDF", f"Fichier uploadé : {uploaded_pdf.name}", metadata={"filename": uploaded_pdf.name, "size_bytes": uploaded_pdf.size})
-            st.success(f"✅ `{uploaded_pdf.name}` enregistré.")
-
-        st.markdown("---")
-        st.markdown("#### 📝 Ajouter une note ciblée")
-        note_title = st.text_input("Titre de la note", key="note_title")
-        note_content = st.text_area("Contenu de la note", key="note_content")
-        if st.button("💾 Enregistrer la note"):
-            if note_title and note_content:
-                note_filename = f"NOTE_{note_title.replace(chr(32), chr(95))}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-                note_path = os.path.join("..", "my_procedures", note_filename)
-                with open(note_path, "w", encoding="utf-8") as f2:
-                    f2.write(f"TITRE: {note_title}\nDATE: {datetime.now().isoformat()}\n\n{note_content}")
-                log_action(admin_name, "ADD_NOTE", f"Note publiée : {note_title}", metadata={"title": note_title, "filename": note_filename})
-                st.success("✅ Note enregistrée")
-            else:
-                st.warning("Remplissez le titre et le contenu.")
+            log_action(admin_name, "UPLOAD_PDF", f"Fichier uploadé : {safe_name}", metadata={"filename": safe_name, "size_bytes": uploaded_pdf.size})
+            st.success(f"✅ `{safe_name}` enregistré.")
 
         st.markdown("---")
         st.markdown("#### 🔄 Maintenance")
         if st.button("🚀 Réindexer toute la base"):
             with st.spinner("Réindexation en cours..."):
                 try:
-                    import sys
-                    sys.path.insert(0, "..")
-                    from procedure_search.indexing import update_index
-                    from sentence_transformers import SentenceTransformer
-                    model_reindex = SentenceTransformer(EMBEDDING_MODEL_NAME)
                     update_index(
                         pdf_folder=os.path.join("..", "my_procedures"),
-                        model=model_reindex,
+                        model=model,
                         index_dir=os.path.join("..", "procedure_index")
                     )
-                    st.cache_resource.clear()
                     st.cache_data.clear()
                     log_action(admin_name, "REINDEX", "Réindexation globale effectuée")
                     st.success("✅ Base réindexée ! F5 pour rafraîchir.")
@@ -385,30 +486,62 @@ with st.sidebar:
 
 # ============================================================
 # CHARGEMENT DES RESSOURCES
+# Le modèle d'embeddings est lourd à charger : on le garde
+# en cache SANS JAMAIS le vider (cache_resource).
+# Les données (index) sont chargées séparément (cache_data) et
+# peuvent être rafraîchies après un ajout/suppression de note.
 # ============================================================
 @st.cache_resource
-def load_resources():
-    model = SentenceTransformer(EMBEDDING_MODEL_NAME)
-    sheets_path = os.path.join(INDEX_DIR, "sheets.json")
-    chunks_path = os.path.join(INDEX_DIR, "chunks.json")
-    embeddings_path = os.path.join(INDEX_DIR, "embeddings.npy")
+def load_model():
+    return SentenceTransformer(EMBEDDING_MODEL_NAME)
 
-    if not (os.path.exists(sheets_path) and os.path.exists(chunks_path) and os.path.exists(embeddings_path)):
-        return None, None, None, None
 
-    with open(sheets_path, "r", encoding="utf-8") as f2:
+@st.cache_data(show_spinner=False)
+def load_index_data():
+    with open(os.path.join(INDEX_DIR, "sheets.json"), "r", encoding="utf-8") as f2:
         sheets = json.load(f2)
-    with open(chunks_path, "r", encoding="utf-8") as f2:
+    with open(os.path.join(INDEX_DIR, "chunks.json"), "r", encoding="utf-8") as f2:
         chunks = json.load(f2)
-    embeddings = np.load(embeddings_path)
-    return model, sheets, chunks, embeddings
+    embeddings = np.load(os.path.join(INDEX_DIR, "embeddings.npy"))
+    return sheets, chunks, embeddings
 
 
-model, sheets, chunks, embeddings = load_resources()
+model = load_model()
 
-if chunks is None:
+if not os.path.exists(os.path.join(INDEX_DIR, "chunks.json")):
     st.error("⚠️ L'index n'existe pas encore !")
     st.stop()
+
+sheets, chunks, embeddings = load_index_data()
+
+# ============================================================
+# Indexation rapide : met à jour l'index SI des fichiers
+# (notes ajoutées manuellement, PDF récents) sont absents.
+# Ne calcule les embeddings que pour les NOUVEAUX fichiers.
+# Ne s'exécute QU'UNE SEULE FOIS par session (pas à chaque rerun),
+# sinon chaque question déclencherait une revérification.
+# ============================================================
+if "index_checked" not in st.session_state:
+    st.session_state.index_checked = False
+
+if not st.session_state.index_checked:
+    import glob as _glob
+    _indexed = {s.get("source_file") for s in (sheets or [])}
+    _proc_dir = os.path.join("..", "my_procedures")
+    _proc_files = set()
+    for _ext in ("*.pdf", "*.txt"):
+        _proc_files.update(os.path.basename(p) for p in _glob.glob(os.path.join(_proc_dir, _ext)))
+    _missing = _proc_files - _indexed
+    if _missing:
+        try:
+            with st.spinner(f"🔄 Indexation de {len(_missing)} document(s) nouveau(x)..."):
+                sheets, chunks, embeddings = update_index(
+                    pdf_folder=_proc_dir, model=model, index_dir=INDEX_DIR
+                )
+        except Exception as _e:
+            st.warning(f"⚠️ Index partiellement obsolète : {_e}")
+            sheets, chunks, embeddings = load_index_data()
+    st.session_state.index_checked = True
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -419,51 +552,231 @@ def cached_search(_model, question, _chunks, _embeddings, top_k=4):
 # ============================================================
 # INTERFACE UTILISATEUR — RECHERCHE & CHAT
 # ============================================================
-query_params = st.query_params
-terme_clique = query_params.get("term", None)
+with tab_chat:
+    # Affichage de l'historique (cascade : les échanges s'empilent du haut vers le bas)
+    for msg in st.session_state.chat_history:
+        role = msg["role"]
+        with st.chat_message(role):
+            st.markdown(msg["content"])
 
-if terme_clique:
-    question = f"Qu'est-ce que {terme_clique} ?"
-    st.query_params.clear()
-else:
-    question = st.chat_input("Posez votre question sur les procédures...")
-
-if question and question.strip():
-    user_label = admin_name if is_admin else "user"
-    log_action(user_label, "SEARCH", f"Recherche : {question[:120]}", metadata={"full_question": question})
-
-    with st.spinner("Recherche dans les documents..."):
-        relevant_chunks = cached_search(model, question, chunks, embeddings, top_k=4)
-
-    if not relevant_chunks:
-        st.warning("Aucune information trouvée dans les procédures.")
-        log_action(user_label, "SEARCH_EMPTY", "Aucun résultat trouvé", level="warning", metadata={"question": question})
+    # Question à traiter (posée via la barre fixe en bas de page)
+    query_params = st.query_params
+    terme_clique = query_params.get("term", None)
+    if terme_clique:
+        question = f"Qu'est-ce que {terme_clique} ?"
+        st.query_params.clear()
     else:
-        st.subheader("💡 Réponse")
-        response_container = st.empty()
-        full_response = ""
+        question = st.session_state.pending_question
+        st.session_state.pending_question = None
 
-        for token in generate_ai_response_stream(question, relevant_chunks, st.session_state.chat_history):
-            full_response += token
-            response_container.markdown(full_response)
+    if question and question.strip():
+        user_label = admin_name if is_admin else "user"
+        log_action(user_label, "SEARCH", f"Recherche : {question[:120]}", metadata={"full_question": question})
 
-        st.session_state.chat_history.append({"role": "user", "content": question})
-        st.session_state.chat_history.append({"role": "assistant", "content": full_response})
+        with st.chat_message("user"):
+            st.markdown(question)
 
-        log_action(
-            user_label, "AI_RESPONSE", "Réponse générée",
-            metadata={
-                "question": question,
-                "response_length": len(full_response),
-                "sources": [c.get("chunk", {}).get("source_file", "N/A") for c in relevant_chunks],
-                "chunks_count": len(relevant_chunks)
-            }
+        with st.chat_message("assistant"):
+            with st.spinner("🔍 Recherche..."):
+                relevant_chunks = cached_search(model, question, chunks, embeddings, top_k=10)
+
+            if not relevant_chunks:
+                st.markdown(
+                    "📭 **Aucune information trouvée** dans les procédures.\n\n"
+                    "Essayez de reformuler votre question ou vérifiez que le document est bien indexé."
+                )
+                log_action(user_label, "SEARCH_EMPTY", "Aucun résultat trouvé", level="warning", metadata={"question": question})
+            else:
+                response_container = st.empty()
+                full_response = ""
+
+                # Scrolle vers la réponse (une fois au début ; le contenu
+                # s'y étend ensuite naturellement)
+                st.components.v1.html(
+                    "<script>"
+                    "window.parent.scrollTo(0, window.parent.document.body.scrollHeight);"
+                    "</script>",
+                    height=0,
+                )
+
+                for token in generate_ai_response_stream(question, relevant_chunks, st.session_state.chat_history):
+                    full_response += token
+                    response_container.markdown(full_response)
+
+                if not full_response.strip():
+                    response_container.markdown(
+                        "⚠️ **Le service de génération n'a pas pu produire une réponse.**\n\n"
+                        "Réessayez dans quelques instants."
+                    )
+                    full_response = "⚠️ Réponse vide"
+
+                sources_files = list(set(
+                    c.get("chunk", {}).get("source_file", "Document inconnu")
+                    for c in relevant_chunks
+                ))
+                st.markdown("---")
+                with st.expander(f"📄 Sources ({len(sources_files)})", expanded=False):
+                    for src in sources_files:
+                        st.markdown(f"📄 `{src}`")
+
+            st.session_state.chat_history.append({"role": "user", "content": question})
+            st.session_state.chat_history.append({"role": "assistant", "content": full_response if full_response else "📭 Aucune information trouvée."})
+
+            log_action(
+                user_label, "AI_RESPONSE", "Réponse générée",
+                metadata={
+                    "question": question,
+                    "response_length": len(full_response),
+                    "sources": [c.get("chunk", {}).get("source_file", "N/A") for c in relevant_chunks],
+                    "chunks_count": len(relevant_chunks)
+                }
+            )
+
+
+# ============================================================
+# ONGLET NOTES — DIRECTION
+# ============================================================
+if is_admin:
+    with tab_notes:
+        st.markdown("### 📝 Ajouter une note ciblée")
+        st.caption("Les notes sont indexées et intégrées à la base de recherche.")
+
+        note_title = st.text_input("Titre de la note", key="note_title")
+        note_content = st.text_area("Contenu de la note", key="note_content", height=200)
+
+        if st.button("💾 Enregistrer la note", key="btn_save_note"):
+            is_valid, error_msg = validate_note(note_title, note_content)
+            if is_valid:
+                safe_title = sanitize_filename(note_title.replace(chr(32), chr(95)))
+                note_id = f"N-{datetime.now().strftime('%Y%m%d%H%M%S')}-{safe_title[:6].upper() or 'NOTE'}"
+
+                with st.spinner("🔄 Indexation rapide de la note en cours..."):
+                    try:
+                        # Réutilise le modèle déjà en cache (pas de rechargement).
+                        filename, _, _, _ = add_targeted_note(
+                            note_title=note_title,
+                            note_text=note_content,
+                            pdf_folder=os.path.join("..", "my_procedures"),
+                            model=model,
+                            index_dir=os.path.join("..", "procedure_index"),
+                            author=admin_name or "Inconnu",
+                            note_id=note_id,
+                        )
+                        # Invalide UNIQUEMENT les données de l'index (pas le modèle).
+                        st.cache_data.clear()
+                        st.success(f"✅ Note **{note_title}** enregistrée et indexée ! Vous pouvez maintenant la rechercher.")
+                    except Exception as e:
+                        st.warning(f"⚠️ Enregistrement direct, mais erreur d'indexation : {e}")
+                        st.info("Cliquez sur « 🚀 Réindexer toute la base » dans le menu à gauche.")
+                log_action(admin_name, "ADD_NOTE", f"Note publiée : {note_title} (ID {note_id})", metadata={"title": note_title, "filename": filename, "note_id": note_id, "author": admin_name})
+                st.rerun()
+            else:
+                st.error(f"❌ {error_msg}")
+
+        st.markdown("---")
+        st.markdown("#### 📋 Historique des notes")
+        st.caption("Consultez toutes les notes publiées et supprimez celles qui ne sont plus utiles.")
+
+        existing_notes = sorted(
+            [f for f in os.listdir(os.path.join("..", "my_procedures")) if f.startswith("NOTE_") and f.endswith(".txt")],
+            reverse=True,
         )
 
-        with st.expander("📚 Sources consultées"):
-            for item in relevant_chunks:
-                chunk = item.get("chunk", {})
-                source = chunk.get("source_file", "Document inconnu")
-                text = chunk.get("text", "").strip()
-                st.markdown(f"**{source}**")
-                st.info(text[:500] + ("..." if len(text) > 500 else ""))
+        if not existing_notes:
+            st.info("Aucune note enregistrée pour le moment.")
+
+        # Regroupement par titre de note (les versions successives d'une même note)
+        grouped = {}
+        for note_file in existing_notes:
+            note_path = os.path.join("..", "my_procedures", note_file)
+            try:
+                with open(note_path, "r", encoding="utf-8") as f2:
+                    content = f2.read()
+                title_line = content.split("\n")[0] if content else note_file
+                # Normaliser le titre pour le regroupement
+                base_title = ""
+                for line in content.split("\n"):
+                    if line.startswith("TITRE:"):
+                        base_title = line.split(":", 1)[-1].strip()
+                        break
+                if not base_title:
+                    base_title = title_line.split(":", 1)[-1].strip() if "TITRE:" in title_line else note_file.replace(".txt", "")
+            except Exception:
+                base_title = note_file.replace(".txt", "")
+            grouped.setdefault(base_title, []).append(note_file)
+
+        def parse_note_meta(note_file):
+            """Extrait ID, auteur et date d'une note depuis son contenu."""
+            note_path = os.path.join("..", "my_procedures", note_file)
+            try:
+                with open(note_path, "r", encoding="utf-8") as f2:
+                    content = f2.read()
+            except Exception:
+                return note_file, "Inconnu", "", note_file
+            note_id, author, date_str = "", "Inconnu", ""
+            for line in content.split("\n"):
+                if line.startswith("ID:"):
+                    note_id = line.split(":", 1)[-1].strip()
+                elif line.startswith("AUTEUR:"):
+                    author = line.split(":", 1)[-1].strip() or "Inconnu"
+                elif line.startswith("DATE") and not date_str:
+                    date_str = line.split(":", 1)[-1].strip().replace("T", " ")[:16]
+            return note_id, author, date_str, content
+
+        for base_title, versions in grouped.items():
+            st.markdown(f"**📝 {base_title}**")
+            for note_file in versions:
+                note_id, author, date_str, content = parse_note_meta(note_file)
+                note_path = os.path.join("..", "my_procedures", note_file)
+                try:
+                    label = "  "
+                    parts = []
+                    if note_id:
+                        parts.append(f"ID **`{note_id}`**")
+                    if author:
+                        parts.append(f"par **👤 {author}**")
+                    if date_str:
+                        parts.append(f"· {date_str}")
+                    header = f"🔍 {' '.join(parts)}" if parts else "🔍 Voir la note"
+
+                    col_view, col_del = st.columns([5, 1])
+                    with col_view:
+                        with st.expander(header):
+                            st.text(content)
+                    with col_del:
+                        if st.button("🗑️", key=f"del_{note_file}", help=f"Supprimer {note_file}"):
+                            try:
+                                os.remove(note_path)
+                                # Retrait incrémental de la note de l'index (rapide, sans ré-indexer)
+                                try:
+                                    remove_source_from_index(
+                                        note_file,
+                                        index_dir=os.path.join("..", "procedure_index"),
+                                    )
+                                    # Invalide uniquement les données (le modèle reste en cache)
+                                    st.cache_data.clear()
+                                except Exception as _ie:
+                                    pass  # l'index sera réconcilié à la prochaine réindexation
+                                log_action(admin_name, "DELETE_NOTE", f"Note supprimée : {note_file}", metadata={"filename": note_file, "note_id": note_id, "author": author})
+                                st.success(f"🗑️ Note supprimée : **{note_file}**")
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ Erreur suppression : {e}")
+                except Exception:
+                    st.caption(f"⚠️ Impossible de lire {note_file}")
+            st.divider()
+
+
+# ============================================================
+# BARRE DE SAISIE — PLACÉE À LA RACINE DE LA PAGE
+# Streamlit la fixe automatiquement en bas de l'écran (stBottom),
+# toujours visible même en scrollant les réponses (comme Claude).
+# Disponible sur TOUS les onglets (Chat et Notes) : la recherche
+# est globale et les réponses s'affichent dans l'onglet Chat.
+# ============================================================
+_typed = st.chat_input("Posez votre question sur les procédures...")
+if _typed:
+    # Le rerun se charge de tout : pending_question déclenche la réponse,
+    # et on bascule l'onglet Chat depuis le début du script (voir plus haut).
+    st.session_state.pending_question = _typed
+    st.rerun()
