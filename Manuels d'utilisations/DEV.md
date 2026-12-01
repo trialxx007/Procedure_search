@@ -23,8 +23,6 @@
 
 ```
 Reading_procedures_git/
-├── .streamlit/
-│   └── config.toml              # Thème sombre natif Streamlit
 ├── procedure_search/
 │   ├── config.py                # Variables globales (chemins, modèles, clés API)
 │   ├── main.py                  # Script d'indexation incrémentale des PDFs
@@ -242,7 +240,7 @@ Puis `wsl --shutdown` et relancer.
 | `Invalid API Key`                         | Clé Groq erronée/expirée             | Vérifier sur console.groq.com                                   |
 | `L'index n'existe pas encore`             | `procedure_index/` vide ou mal monté | Vérifier le volume`-v ./procedure_index:/app/procedure_index` |
 | Modèle re-téléchargé à chaque run      | Cache corrompu                          | `docker volume rm hf_cache torch_cache` puis `make run`      |
-| Barre blanche en bas (navigateur)           | CSS Streamlit natif                     | Utiliser`.streamlit/config.toml` avec `base = "dark"`        |
+| Barre blanche en bas (navigateur)           | CSS Streamlit natif                     | Ajuster le bloc CSS dans `app.py`                            |
 | `JSONDecodeError` (sentence-transformers) | Cache HuggingFace incomplet             | Supprimer les volumes cache et relancer                          |
 
 ---
