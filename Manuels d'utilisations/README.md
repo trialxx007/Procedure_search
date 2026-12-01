@@ -32,14 +32,6 @@ Votre navigateur s'ouvrira automatiquement sur l'interface.
 
 ---
 
-## 🔗 Navigation Wiki
-
-Dans la réponse, les termes en **bleu** sont cliquables.
-
-Cliquez dessus pour obtenir leur définition instantanément.
-
----
-
 ## 📚 Vérifier les sources
 
 Cliquez sur **"📚 Voir les extraits de procédures utilisés"** sous la réponse pour consulter :

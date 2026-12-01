@@ -416,11 +416,7 @@ def search_hybrid_rerank(
     return reranked_results[:top_k]
 
 
-def search(question, indexed_chunks, embeddings, model, top_n=4):
-    return search_hybrid_rerank(
-        question, indexed_chunks, embeddings, model, top_k=top_n
-    )
-
-
 def search_chunks(question, indexed_chunks, embeddings, model, top_k=4):
-    return search(question, indexed_chunks, embeddings, model, top_n=top_k)
+    return search_hybrid_rerank(
+        question, indexed_chunks, embeddings, model, top_k=top_k
+    )

@@ -58,17 +58,25 @@ header, footer, [data-testid='stHeader'] {
     background: transparent !important;
     background-color: transparent !important;
 }
+/* Barre de saisie fixée en bas de l'écran, toujours visible pendant le scroll */
 [data-testid='stBottomBlockContainer'] {
     background: transparent !important;
     background-color: transparent !important;
     border: none !important;
     box-shadow: none !important;
+    position: fixed !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    z-index: 9999 !important;
+    padding: 0.75rem 1rem 1rem 1rem !important;
 }
 [data-testid='stBottomBlockContainer'] > div {
     background: transparent !important;
     background-color: transparent !important;
     border: none !important;
     box-shadow: none !important;
+    max-width: 100% !important;
 }
 [data-testid='stChatInputContainer'] {
     background: transparent !important;
@@ -99,19 +107,6 @@ header, footer, [data-testid='stHeader'] {
     border-radius: 8px !important;
 }
 
-/* Forcer la barre de saisie en bas de l'écran,
-   TOUJOURS visible pendant le scroll des réponses */
-[data-testid="stBottomBlockContainer"] {
-    position: fixed !important;
-    bottom: 0 !important;
-    left: 0 !important;
-    right: 0 !important;
-    z-index: 9999 !important;
-    padding: 0.75rem 1rem 1rem 1rem !important;
-}
-[data-testid="stBottomBlockContainer"] > div {
-    max-width: 100% !important;
-}
 /* Ajouter une marge basse au contenu pour ne pas être masqué par la barre */
 [data-testid="stMainBlockContainer"],
 .stMainBlockContainer {
@@ -385,9 +380,9 @@ if st.session_state.pending_question and "main_tabs" in st.session_state:
     st.session_state.main_tabs = 0
 
 if is_admin:
-    tab_chat, tab_notes = st.tabs(["💬 Chat", "📝 Notes"], key="main_tabs", on_change="rerun")
+    tab_chat, tab_notes = st.tabs(["💬 Chat", "📝 Notes"], key="main_tabs")
 else:
-    tab_chat = st.tabs(["💬 Chat"], key="main_tabs", on_change="rerun")[0]
+    tab_chat = st.tabs(["💬 Chat"], key="main_tabs")[0]
 
 
 # ============================================================
@@ -560,14 +555,8 @@ with tab_chat:
             st.markdown(msg["content"])
 
     # Question à traiter (posée via la barre fixe en bas de page)
-    query_params = st.query_params
-    terme_clique = query_params.get("term", None)
-    if terme_clique:
-        question = f"Qu'est-ce que {terme_clique} ?"
-        st.query_params.clear()
-    else:
-        question = st.session_state.pending_question
-        st.session_state.pending_question = None
+    question = st.session_state.pending_question
+    st.session_state.pending_question = None
 
     if question and question.strip():
         user_label = admin_name if is_admin else "user"
@@ -729,7 +718,6 @@ if is_admin:
                 note_id, author, date_str, content = parse_note_meta(note_file)
                 note_path = os.path.join("..", "my_procedures", note_file)
                 try:
-                    label = "  "
                     parts = []
                     if note_id:
                         parts.append(f"ID **`{note_id}`**")
