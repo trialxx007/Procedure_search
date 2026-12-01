@@ -21,15 +21,16 @@ dist/
 *.egg-info/
 
 # ==========================================
-# 📂 DONNÉES DE L'APPLICATION (RAG / INDEX)
+# 📂 DONNÉES CONFIDENTIELLES (DOCUMENTS / RAG)
 # ==========================================
-# Empêche de pusher les embeddings et l'index générés localement
+# Procédures internes : PDF et notes (confidentiels, restent en local)
+my_procedures/
+
+# Index généré : contient le texte intégral des procédures (chunks.json)
+procedure_index/
 index/
 *.npy
 *.json
-
-# ⚠️ Décommente la ligne suivante si tes PDF sont confidentiels et ne doivent pas être sur Git :
-# my_procedures/
 
 # ==========================================
 # 💻 EDITEURS & SYSTÈME (OS)
