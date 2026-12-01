@@ -32,6 +32,9 @@ index/
 *.npy
 *.json
 
+# Brouillons / documents DRAFT (toutes casses), même hors des dossiers ci-dessus
+*[Dd][Rr][Aa][Ff][Tt]*
+
 # ==========================================
 # 💻 EDITEURS & SYSTÈME (OS)
 # ==========================================
